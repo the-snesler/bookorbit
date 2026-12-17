@@ -929,10 +929,10 @@ describe('KoboSyncService', () => {
     const deliveries = { offer: vi.fn() };
     const comicPolicy = {
       enabled: true,
-      forUser: vi.fn().mockResolvedValue({ profileId: 'libra-colour', koboSpans: false, defaultDirection: 'rtl' }),
+      forUser: vi.fn().mockResolvedValue({ profileId: 'libra-colour', defaultDirection: 'rtl' }),
       bookDirections: vi.fn().mockResolvedValue(new Map()),
     };
-    const POLICY = { profileId: 'libra-colour', koboSpans: false, defaultDirection: 'rtl' };
+    const POLICY = { profileId: 'libra-colour', defaultDirection: 'rtl' };
     const SETTINGS = { convertToKepub: true, forceEnableHyphenation: false, kepubConversionLimitMb: 100, comic: POLICY };
 
     function makeComicService(db: ReturnType<typeof makeDb>, policy: typeof comicPolicy | null = comicPolicy) {
@@ -976,7 +976,6 @@ describe('KoboSyncService', () => {
       for (const changed of [
         (service as any).getDeliveryInfo('cbz', 1, SETTINGS, null, 'ltr'),
         (service as any).getDeliveryInfo('cbz', 1, { ...SETTINGS, comic: { ...POLICY, profileId: 'clara' } }, null),
-        (service as any).getDeliveryInfo('cbz', 1, { ...SETTINGS, comic: { ...POLICY, koboSpans: true } }, null),
         (service as any).getDeliveryInfo('cbz', 1, { ...SETTINGS, comic: { ...POLICY, defaultDirection: 'ltr' } }, null),
       ]) {
         expect(changed.hash).not.toBe(info.hash);

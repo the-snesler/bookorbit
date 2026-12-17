@@ -83,7 +83,6 @@ export const readAloudConfig = registerAs('readAloud', () => {
 export const koboComicsConfig = registerAs('koboComics', () => ({
   enabled: parseBooleanFlag(process.env.KOBO_COMIC_CONVERSION, false),
   profile: process.env.KOBO_COMIC_PROFILE?.trim() || 'libra-colour',
-  koboSpans: parseBooleanFlag(process.env.KOBO_COMIC_KOBO_SPANS, false),
   cacheMaxBytes: parsePositiveInteger(process.env.KOBO_COMIC_CACHE_MAX_GB, 20) * 1024 * 1024 * 1024,
 }));
 

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildComicEpub, parseComicInfoFields } from './comic-epub-builder';
 import type { ComicPolicy } from './comic-policy';
 
-const POLICY: ComicPolicy = { profileId: 'clara', koboSpans: false, bookDirection: null, defaultDirection: null };
+const POLICY: ComicPolicy = { profileId: 'clara', bookDirection: null, defaultDirection: null };
 
 let root: string;
 let counter = 0;
@@ -135,13 +135,6 @@ describe('buildComicEpub', () => {
     const { outPath, result } = await build(manga, { ...POLICY, bookDirection: 'ltr', defaultDirection: 'rtl' });
     expect(result.direction).toBe('ltr');
     expect(await entryText(outPath, 'OEBPS/content.opf')).toContain('<spine page-progression-direction="ltr">');
-  });
-
-  it('wraps each image in a KoboSpan only when asked', async () => {
-    const plain = await build(manga);
-    const spans = await build(manga, { ...POLICY, koboSpans: true });
-    expect(await entryText(plain.outPath, 'OEBPS/pages/page-0001.xhtml')).not.toContain('koboSpan');
-    expect(await entryText(spans.outPath, 'OEBPS/pages/page-0001.xhtml')).toContain('<span class="koboSpan" id="kobo.1.1"><img');
   });
 
   it('falls back to a fixed title and left to right without ComicInfo, so a renamed file builds the same bytes', async () => {

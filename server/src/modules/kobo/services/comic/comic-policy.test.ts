@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  comicKoboLocation,
   comicPageFromPath,
   comicPageName,
   comicPolicyKey,
@@ -10,7 +11,7 @@ import {
   type ComicPolicy,
 } from './comic-policy';
 
-const POLICY: ComicPolicy = { profileId: 'libra-colour', koboSpans: false, bookDirection: null, defaultDirection: null };
+const POLICY: ComicPolicy = { profileId: 'libra-colour', bookDirection: null, defaultDirection: null };
 
 describe('resolveComicDirection', () => {
   it.each([
@@ -31,12 +32,11 @@ describe('comicPolicyKey', () => {
     const keys = new Set([
       comicPolicyKey(POLICY),
       comicPolicyKey({ ...POLICY, profileId: 'clara' }),
-      comicPolicyKey({ ...POLICY, koboSpans: true }),
       comicPolicyKey({ ...POLICY, bookDirection: 'rtl' }),
       comicPolicyKey({ ...POLICY, defaultDirection: 'rtl' }),
       comicPolicyKey({ ...POLICY, bookDirection: 'ltr' }),
     ]);
-    expect(keys.size).toBe(6);
+    expect(keys.size).toBe(5);
   });
 
   it('is stable for the same policy', () => {
@@ -70,5 +70,10 @@ describe('comic page names', () => {
     expect(comicPageFromPath('OEBPS/pages/page-0000.xhtml')).toBeNull();
     expect(comicPageFromPath('OEBPS/text/chapter-0042.xhtml')).toBeNull();
     expect(comicPageFromPath('OEBPS/images/page-0042.jpg')).toBeNull();
+  });
+
+  it('places a Kobo bookmark on a page the way Nickel reports it', () => {
+    expect(comicKoboLocation(26)).toEqual({ source: 'OEBPS/pages/page-0026.xhtml', value: 'kobo.1.1', contentSourceProgressPercent: 0 });
+    expect(comicPageFromPath(comicKoboLocation(26).source)).toBe(26);
   });
 });

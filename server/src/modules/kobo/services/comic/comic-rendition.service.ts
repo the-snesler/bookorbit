@@ -154,7 +154,7 @@ export class ComicRenditionService implements OnModuleDestroy {
     const startedAt = Date.now();
     const { policy } = job;
     this.logger.log(
-      `[kobo.comic_conversion] [start] bookId=${job.bookId} profile=${policy.profileId} koboSpans=${policy.koboSpans} bookDirection=${policy.bookDirection ?? 'auto'} defaultDirection=${policy.defaultDirection ?? 'auto'} - comic conversion started`,
+      `[kobo.comic_conversion] [start] bookId=${job.bookId} profile=${policy.profileId} bookDirection=${policy.bookDirection ?? 'auto'} defaultDirection=${policy.defaultDirection ?? 'auto'} - comic conversion started`,
     );
     const directory = join(this.root, String(job.bookId));
     let buildDirectory: string | null = null;

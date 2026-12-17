@@ -22,7 +22,7 @@ import { KoboBookAccessService } from './kobo-book-access.service';
 import { KoboBookIdentityService } from './kobo-book-identity.service';
 import { KoboProgressBridgeService, type CanonicalProgressPoint } from './kobo-progress-bridge.service';
 import { KoboSettingsService } from './kobo-settings.service';
-import { COMIC_DELIVERY_FORMAT } from './comic/comic-policy';
+import { COMIC_DELIVERY_FORMAT, comicKoboLocation, comicPageFromPath } from './comic/comic-policy';
 import { advanceIsoTimestamp, maxIsoTimestamp } from '../../../common/utils/iso-timestamp.utils';
 import { hasReachedProgressThreshold } from '../../../common/utils/progress-threshold.utils';
 import { sanitizeLogValue } from '../../../common/utils/log-sanitize.utils';
@@ -174,12 +174,6 @@ export class KoboReadingStateService {
     // A replacement copy opens wherever the device left it after the re-download, often its start, so
     // even once confirmed it may only move saved progress forward; its precise locations still count.
     const replacedCopy = !preparedPrevious && Boolean(delivery && (delivery.previousId || delivery.options.replacement));
-    if (delivery?.metadata?.format === COMIC_DELIVERY_FORMAT && incomingBookmark) {
-      // Temporary: records what a Kobo reports for a converted comic, to settle how its positions map to pages.
-      this.logger.log(
-        `[kobo.comic_location] [end] userId=${userId} deviceId=${sourceDeviceId} bookId=${bookId} deliveryId=${delivery.id} durationMs=${Date.now() - startedAt} state=${delivery.state} percent=${this.extractPercent(incomingBookmark) ?? 'none'} type="${sanitizeLogValue(this.extractKoboLocationType(incomingBookmark) ?? '')}" source="${sanitizeLogValue(this.extractKoboLocationSource(incomingBookmark) ?? '')}" value="${sanitizeLogValue(this.extractKoboLocationValue(incomingBookmark) ?? '')}" sourcePercent=${this.extractContentSourceProgressPercent(incomingBookmark) ?? 'none'} - comic bookmark received`,
-      );
-    }
     const locationSource = uncertainDelivery ? null : this.extractKoboLocationSource(mergedBookmark);
     const locationType = uncertainDelivery ? null : this.extractKoboLocationType(mergedBookmark);
     const locationValue = uncertainDelivery ? null : this.extractKoboLocationValue(mergedBookmark);
@@ -617,13 +611,20 @@ export class KoboReadingStateService {
       progress.mediaOverlayFragment && progress.mediaOverlaySectionIndex !== null
         ? { fragment: progress.mediaOverlayFragment, sectionIndex: progress.mediaOverlaySectionIndex }
         : null;
-    const point = !settings.twoWayProgressSync
-      ? null
-      : progress.cfi
-        ? await this.progressBridge.cfiToKoboBookmark(userId, bookId, progress.cfi, deviceId)
-        : narration
-          ? await this.progressBridge.narrationToKoboBookmark(userId, bookId, fileId, narration, deviceId)
-          : null;
+    // A comic's page is sent whenever one is known: Nickel opens a comic sent only a percentage at its
+    // first page, and the page needs no conversion to place.
+    const comic = delivery?.metadata?.format === COMIC_DELIVERY_FORMAT;
+    if (comic && !progress.pageNumber) return null;
+    const point =
+      progress.pageNumber && comic
+        ? comicKoboLocation(progress.pageNumber)
+        : !settings.twoWayProgressSync
+          ? null
+          : progress.cfi
+            ? await this.progressBridge.cfiToKoboBookmark(userId, bookId, progress.cfi, deviceId)
+            : narration
+              ? await this.progressBridge.narrationToKoboBookmark(userId, bookId, fileId, narration, deviceId)
+              : null;
 
     const existingLocation = this.asJsonObj(bookmark?.Location ?? null);
     const sameLocation = point && existingLocation?.Value === point.value && existingLocation?.Source === point.source;
@@ -840,6 +841,8 @@ export class KoboReadingStateService {
       return 'kept';
     }
     const nextCfi = precise?.cfi ?? (samePercent ? (existing?.cfi ?? null) : null);
+    // A Kobo names the page file it is on in a comic's copy, which is the web reader's page number.
+    const comicPage = delivery?.metadata?.format === COMIC_DELIVERY_FORMAT && koboLocationSource ? comicPageFromPath(koboLocationSource) : null;
     const nextXpointer = precise?.xpointer ?? (samePercent ? (existing?.koreaderProgress ?? null) : null);
 
     const saved = await this.progressRepository.save(
@@ -848,7 +851,7 @@ export class KoboReadingStateService {
         bookFileId: fileId,
         percentage,
         cfi: nextCfi,
-        pageNumber: null,
+        pageNumber: comicPage,
         positionSeconds: null,
         koboLocationSource,
         koboLocationType,

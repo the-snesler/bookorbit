@@ -33,6 +33,7 @@ export class KoboReadingProgressRepository {
       .select({
         percentage: schema.readingProgress.percentage,
         cfi: schema.readingProgress.cfi,
+        pageNumber: schema.readingProgress.pageNumber,
         koreaderProgress: schema.readingProgress.koreaderProgress,
         koboLocationSource: schema.readingProgress.koboLocationSource,
         koboLocationType: schema.readingProgress.koboLocationType,

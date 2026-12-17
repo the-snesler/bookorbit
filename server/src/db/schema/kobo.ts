@@ -329,7 +329,6 @@ export const koboDeviceDeliveries = pgTable(
         comic?: {
           policyKey: string;
           profileId: string;
-          koboSpans: boolean;
           bookDirection: 'ltr' | 'rtl' | null;
           defaultDirection: 'ltr' | 'rtl' | null;
         };

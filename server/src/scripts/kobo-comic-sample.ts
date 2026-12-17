@@ -15,28 +15,21 @@ async function main(): Promise<void> {
     options: {
       profile: { type: 'string', default: 'libra-colour' },
       direction: { type: 'string' },
-      spans: { type: 'boolean', default: false },
       out: { type: 'string', default: '.' },
     },
   });
   const source = positionals[0];
   if (!source || !isKoboComicProfileId(values.profile)) {
-    console.error(
-      `usage: pnpm kobo:comic-sample <file.cbz> [--profile ${KOBO_COMIC_PROFILE_IDS.join('|')}] [--direction ltr|rtl] [--spans] [--out dir]`,
-    );
+    console.error(`usage: pnpm kobo:comic-sample <file.cbz> [--profile ${KOBO_COMIC_PROFILE_IDS.join('|')}] [--direction ltr|rtl] [--out dir]`);
     process.exit(1);
   }
   const sourcePath = resolve(source);
   const policy = {
     profileId: values.profile,
-    koboSpans: values.spans,
     bookDirection: parseComicDirection(values.direction),
     defaultDirection: null,
   };
-  const outPath = join(
-    resolve(values.out),
-    `${basename(sourcePath, extname(sourcePath))}.${policy.profileId}${policy.koboSpans ? '.spans' : ''}.epub`,
-  );
+  const outPath = join(resolve(values.out), `${basename(sourcePath, extname(sourcePath))}.${policy.profileId}.epub`);
   await rm(outPath, { force: true });
   const startedAt = Date.now();
   const result = await buildComicEpub(

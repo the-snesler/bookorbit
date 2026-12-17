@@ -32,7 +32,6 @@ export class KoboComicPolicyService {
     if (!this.config.enabled) return null;
     return {
       profileId: this.profileId,
-      koboSpans: this.config.koboSpans,
       // A user without saved comic defaults reads left to right, as does one whose saved defaults carry the
       // built-in direction, so both give the same key: saving any other comic default must not re-convert every comic.
       defaultDirection: (await this.readerPreferences.findDefaultComicDirection(userId)) ?? 'ltr',

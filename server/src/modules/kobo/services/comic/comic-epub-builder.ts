@@ -139,7 +139,6 @@ export async function buildComicEpub(input: ComicBuildInput, outPath: string): P
       title: info.title ?? 'Comic',
       language: epubLanguage(info.language),
       direction,
-      koboSpans: input.policy.koboSpans,
     },
     renderPages(input.sourcePath, pages, profile, input.signal, input.onPage),
   );

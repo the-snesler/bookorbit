@@ -145,7 +145,6 @@ const envSchema = z.object({
       message: `KOBO_COMIC_PROFILE must be one of ${KOBO_COMIC_PROFILE_IDS.join('/')}`,
     })
     .optional(),
-  KOBO_COMIC_KOBO_SPANS: booleanEnvFlag('KOBO_COMIC_KOBO_SPANS'),
   KOBO_COMIC_CACHE_MAX_GB: z.coerce.number().int().positive().max(10_000).optional(),
   KOBO_CLOUDSCRAPER_PYTHON: z
     .string()

@@ -15,8 +15,6 @@ export interface ComicEpubManifest {
   title: string;
   language: string;
   direction: ComicDirection;
-  /** Wraps each image in a KoboSpan, in case Nickel needs one to report where the reader is. */
-  koboSpans: boolean;
 }
 
 export interface ComicEpubPage extends RenderedComicPage {
@@ -41,8 +39,7 @@ function escapeXml(value: string): string {
     .replace(/[<>&'"]/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[char]!);
 }
 
-function pageXhtml(page: ComicEpubPage, index: number, koboSpans: boolean): string {
-  const image = `<img src="../images/${page.name}.jpg" alt="" width="${page.width}" height="${page.height}"/>`;
+function pageXhtml(page: ComicEpubPage, index: number): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
@@ -51,7 +48,7 @@ function pageXhtml(page: ComicEpubPage, index: number, koboSpans: boolean): stri
 <meta name="viewport" content="width=${page.width}, height=${page.height}"/>
 <style>html,body{margin:0;padding:0;width:${page.width}px;height:${page.height}px;overflow:hidden;background:#fff}img{display:block;width:${page.width}px;height:${page.height}px}</style>
 </head>
-<body>${koboSpans ? `<span class="koboSpan" id="kobo.1.1">${image}</span>` : image}</body>
+<body><img src="../images/${page.name}.jpg" alt="" width="${page.width}" height="${page.height}"/></body>
 </html>
 `;
 }
@@ -138,7 +135,7 @@ export async function writeComicEpub(outPath: string, manifest: ComicEpubManifes
     const names: string[] = [];
     for await (const page of pages) {
       await add(page.data, `OEBPS/images/${page.name}.jpg`);
-      await add(pageXhtml(page, names.length, manifest.koboSpans), `OEBPS/pages/${page.name}.xhtml`);
+      await add(pageXhtml(page, names.length), `OEBPS/pages/${page.name}.xhtml`);
       names.push(page.name);
     }
     if (names.length === 0) throw new Error('Comic has no pages');

@@ -11,7 +11,6 @@ export const COMIC_RENDITION_VERSION = 1;
 /** Everything a user can choose that changes a comic's Kobo copy. */
 export interface ComicPolicy {
   profileId: KoboComicProfileId;
-  koboSpans: boolean;
   /** The web reader's direction for this book, set only when the reader chose one. */
   bookDirection: ComicDirection | null;
   /** The web reader's default direction for comics. */
@@ -22,7 +21,6 @@ export function comicPolicyKey(policy: ComicPolicy): string {
   return [
     `v${COMIC_RENDITION_VERSION}`,
     policy.profileId,
-    policy.koboSpans ? 'spans' : 'plain',
     `book=${policy.bookDirection ?? 'auto'}`,
     `default=${policy.defaultDirection ?? 'auto'}`,
   ].join('|');
@@ -47,7 +45,7 @@ export function resolveComicDirection(
   return policy.defaultDirection ?? 'ltr';
 }
 
-/** The name a source page gets inside the Kobo copy. If a Kobo bookmark names the page file, the page number can be read back from it. */
+/** The name a source page gets inside the Kobo copy. A Kobo bookmark names the page file it is on, so the page number survives the round trip. */
 export function comicPageName(sourcePage: number): string {
   return `page-${String(sourcePage).padStart(4, '0')}`;
 }
@@ -65,21 +63,33 @@ export const COMIC_DELIVERY_FORMAT = 'comic_fxl';
 export interface StoredComicPolicy {
   policyKey: string;
   profileId: string;
-  koboSpans: boolean;
   bookDirection: ComicDirection | null;
   defaultDirection: ComicDirection | null;
 }
 
 export function storeComicPolicy(policy: ComicPolicy): StoredComicPolicy {
-  return { policyKey: comicPolicyKey(policy), ...policy };
+  return {
+    policyKey: comicPolicyKey(policy),
+    profileId: policy.profileId,
+    bookDirection: policy.bookDirection,
+    defaultDirection: policy.defaultDirection,
+  };
 }
 
 export function restoreComicPolicy(stored: StoredComicPolicy | undefined): ComicPolicy | null {
   if (!stored || !isKoboComicProfileId(stored.profileId)) return null;
   return {
     profileId: stored.profileId,
-    koboSpans: stored.koboSpans,
     bookDirection: parseComicDirection(stored.bookDirection),
     defaultDirection: parseComicDirection(stored.defaultDirection),
   };
+}
+
+/**
+ * The bookmark location that opens a comic's Kobo copy on a page. Nickel reports every page of these
+ * copies as KoboSpan `kobo.1.1` in that page's file, and a bookmark without a location opens the book
+ * at its start.
+ */
+export function comicKoboLocation(sourcePage: number): { source: string; value: string; contentSourceProgressPercent: number } {
+  return { source: `OEBPS/pages/${comicPageName(sourcePage)}.xhtml`, value: 'kobo.1.1', contentSourceProgressPercent: 0 };
 }

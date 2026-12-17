@@ -82,6 +82,8 @@ export class KoboDeliveryService {
     const startedAt = Date.now();
     const current = await this.current(userId, deviceId, bookId);
     // A comic whose policy changed is built again; the device keeps its copy until the new one is ready.
+    // The new copy is a plain first offer rather than a replacement: a Kobo locates itself in a comic by
+    // page file name, which every copy shares, so its positions stay valid across the switch.
     const outdatedComic = current && replacementVariant === undefined ? await this.isOutdatedComic(userId, current) : false;
     if (current && replacementVariant === undefined && !outdatedComic) {
       if (!['prepared', 'cancelled'].includes(current.state)) return current;
@@ -118,6 +120,7 @@ export class KoboDeliveryService {
         const converted = await this.convertComic(userId, bookId, file.id, artifact);
         conversionRelease = converted.release;
         comic = converted.policy;
+        if (outdatedComic && current) await this.repository.retire(userId, deviceId, current.id);
       } else if (file.format === 'kepub') artifact.format = 'kepub';
       else if (
         file.format === 'epub' &&
@@ -176,8 +179,7 @@ export class KoboDeliveryService {
           },
           state: replacementVariant === undefined ? 'offered' : 'prepared',
         },
-        // A comic rebuilt for a changed policy supersedes the device's copy, so its progress is guarded like a replacement's.
-        replacementVariant !== undefined || outdatedComic,
+        replacementVariant !== undefined,
       );
     } finally {
       await conversionRelease?.();

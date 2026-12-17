@@ -10,7 +10,7 @@ import { ComicRenditionService, type ComicRenditionRequest } from './comic-rendi
 const build = vi.hoisted(() => vi.fn());
 vi.mock('./comic-epub-builder', () => ({ buildComicEpub: build }));
 
-const POLICY: ComicPolicy = { profileId: 'libra-colour', koboSpans: false, bookDirection: null, defaultDirection: null };
+const POLICY: ComicPolicy = { profileId: 'libra-colour', bookDirection: null, defaultDirection: null };
 
 let root: string;
 let sourcePath: string;

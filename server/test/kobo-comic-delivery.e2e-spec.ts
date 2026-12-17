@@ -226,10 +226,41 @@ describe('Kobo comic delivery (e2e)', { timeout: 180_000 }, () => {
     expect(response.statusCode).toBe(200);
 
     const [progress] = await ctx.db
-      .select({ percentage: schema.readingProgress.percentage, source: schema.readingProgress.koboLocationSource })
+      .select({
+        percentage: schema.readingProgress.percentage,
+        pageNumber: schema.readingProgress.pageNumber,
+        source: schema.readingProgress.koboLocationSource,
+      })
       .from(schema.readingProgress)
       .where(and(eq(schema.readingProgress.userId, userId), eq(schema.readingProgress.bookFileId, comic.bookFileId)));
-    expect(progress).toMatchObject({ percentage: 66, source: 'OEBPS/pages/page-0002.xhtml' });
+    expect(progress).toMatchObject({ percentage: 66, pageNumber: 2, source: 'OEBPS/pages/page-0002.xhtml' });
+  });
+
+  it('opens the Kobo on the page last read in the web reader', async () => {
+    const settings = await ctx.app.inject({
+      method: 'PATCH',
+      url: '/api/v1/kobo/settings',
+      headers: authHeader(ctx.adminToken),
+      payload: { twoWayProgressSync: true },
+    });
+    expect(settings.statusCode).toBe(200);
+    const saved = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/v1/books/files/${comic.bookFileId}/progress`,
+      headers: authHeader(ctx.adminToken),
+      payload: { pageNumber: 3, percentage: 90 },
+    });
+    expect(saved.statusCode).toBe(201);
+
+    const response = await ctx.app.inject({ method: 'GET', url: `/api/v1/kobo/${device.token}/v1/library/${entitlementId}/state` });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as unknown;
+    const state = (Array.isArray(body) ? body[0] : body) as { CurrentBookmark: Record<string, unknown> };
+
+    expect(state.CurrentBookmark).toMatchObject({
+      ProgressPercent: 90,
+      Location: { Source: 'OEBPS/pages/page-0003.xhtml', Type: 'KoboSpan', Value: 'kobo.1.1' },
+    });
   });
 
   it('converts and delivers the comic again when its direction is changed in the web reader', async () => {
@@ -253,7 +284,7 @@ describe('Kobo comic delivery (e2e)', { timeout: 180_000 }, () => {
     expect(entitlement!.BookEntitlement.Id).toBe(entitlementId);
     expect(current).toHaveLength(1);
     expect(current[0]!.id).not.toBe(before!.id);
-    expect(current[0]!.previousId).toBe(before!.id);
+    expect(current[0]!.previousId).toBeNull();
     expect(current[0]!.options.comic).toMatchObject({ bookDirection: 'ltr' });
   });
 });

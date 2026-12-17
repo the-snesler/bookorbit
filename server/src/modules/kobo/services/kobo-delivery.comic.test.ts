@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COMIC_DELIVERY_FORMAT, comicPolicyKey, storeComicPolicy, type ComicPolicy } from './comic/comic-policy';
 import { KoboDeliveryService, type KoboDeliveryRecord } from './kobo-delivery.service';
 
-const POLICY: ComicPolicy = { profileId: 'libra-colour', koboSpans: false, bookDirection: 'rtl', defaultDirection: null };
+const POLICY: ComicPolicy = { profileId: 'libra-colour', bookDirection: 'rtl', defaultDirection: null };
 const COPY = 'fixed-layout copy bytes';
 const COPY_SHA = createHash('sha256').update(COPY).digest('hex');
 
@@ -160,10 +160,10 @@ describe('KoboDeliveryService comic offers', () => {
     await service.offer(1, 2, 3);
 
     expect(comics.acquireOrQueue).toHaveBeenCalledWith(expect.objectContaining({ policy: changed }));
-    // Superseded inside the repository's locked offer, which links the new copy to the old one so progress
-    // from the re-downloaded copy is guarded like a replacement's.
-    expect(repository.retire).not.toHaveBeenCalled();
-    expect(repository.offer).toHaveBeenCalledWith(expect.objectContaining({ state: 'offered' }), true);
+    // A plain first offer, not a replacement: the Kobo's page positions hold in every copy of a comic.
+    expect(repository.retire).toHaveBeenCalledWith(1, 2, 'current');
+    expect(repository.retire.mock.invocationCallOrder[0]).toBeLessThan(repository.offer.mock.invocationCallOrder[0]!);
+    expect(repository.offer).toHaveBeenCalledWith(expect.objectContaining({ state: 'offered' }), false);
     expect(repository.offer.mock.calls[0]![0].options.comic.policyKey).toBe(comicPolicyKey(changed));
   });
 

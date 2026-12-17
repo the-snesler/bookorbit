@@ -2,15 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { KoboComicPolicyService } from './kobo-comic-policy.service';
 
-function makeService(config: { enabled: boolean; profile?: string; koboSpans?: boolean }, defaultDirection: 'ltr' | 'rtl' | null = null) {
+function makeService(config: { enabled: boolean; profile?: string }, defaultDirection: 'ltr' | 'rtl' | null = null) {
   const readerPreferences = {
     findDefaultComicDirection: vi.fn().mockResolvedValue(defaultDirection),
     findComicDirections: vi.fn().mockResolvedValue(new Map([[40, 'rtl']])),
   };
-  const service = new KoboComicPolicyService(
-    { profile: 'libra-colour', koboSpans: false, cacheMaxBytes: 1, ...config } as never,
-    readerPreferences as never,
-  );
+  const service = new KoboComicPolicyService({ profile: 'libra-colour', cacheMaxBytes: 1, ...config } as never, readerPreferences as never);
   return { service, readerPreferences };
 }
 
@@ -29,13 +26,13 @@ describe('KoboComicPolicyService', () => {
     const saved = await makeService({ enabled: true }, 'ltr').service.forUser(7);
 
     expect(unsaved).toEqual(saved);
-    expect(unsaved).toEqual({ profileId: 'libra-colour', koboSpans: false, defaultDirection: 'ltr' });
+    expect(unsaved).toEqual({ profileId: 'libra-colour', defaultDirection: 'ltr' });
   });
 
   it("adds the book's own direction, where the reader chose one", async () => {
-    const { service, readerPreferences } = makeService({ enabled: true, profile: 'clara', koboSpans: true }, 'rtl');
+    const { service, readerPreferences } = makeService({ enabled: true, profile: 'clara' }, 'rtl');
 
-    await expect(service.forBook(7, 40)).resolves.toEqual({ profileId: 'clara', koboSpans: true, defaultDirection: 'rtl', bookDirection: 'rtl' });
+    await expect(service.forBook(7, 40)).resolves.toEqual({ profileId: 'clara', defaultDirection: 'rtl', bookDirection: 'rtl' });
     await expect(service.forBook(7, 41)).resolves.toMatchObject({ bookDirection: null });
     expect(readerPreferences.findComicDirections).toHaveBeenCalledWith(7, [40]);
   });
