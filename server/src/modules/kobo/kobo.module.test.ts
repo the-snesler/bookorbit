@@ -39,6 +39,8 @@ import { KoboSyncService } from './services/kobo-sync.service';
 import { KoboThumbnailService } from './services/kobo-thumbnail.service';
 import { KoboAnalyticsResolverService } from './services/kobo-analytics-resolver.service';
 import { KoboAnalyticsService } from './services/kobo-analytics.service';
+import { ComicRenditionService } from './services/comic/comic-rendition.service';
+import { KoboComicPolicyService } from './services/comic/kobo-comic-policy.service';
 import { AnnotationModule } from '../annotation/annotation.module';
 import { BookModule } from '../book/book.module';
 import { PositionConverterModule } from '../position-converter/position-converter.module';
@@ -87,6 +89,8 @@ describe('KoboModule', () => {
       KoboProxyService,
       KoboAnalyticsResolverService,
       KoboAnalyticsService,
+      ComicRenditionService,
+      KoboComicPolicyService,
     ]);
     expect(Reflect.getMetadata(MODULE_METADATA.EXPORTS, KoboModule)).toEqual([KepubConversionService, KoboSettingsService]);
   });

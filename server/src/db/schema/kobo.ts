@@ -325,6 +325,14 @@ export const koboDeviceDeliveries = pgTable(
         replacement?: boolean;
         // kepubify writes entries in no fixed order, so a rebuild of the same conversion is recognised by this, not by sha256.
         kepubContentDigest?: string;
+        // What a comic's copy was built with, so a download rebuilds the same bytes after the cached copy is evicted.
+        comic?: {
+          policyKey: string;
+          profileId: string;
+          koboSpans: boolean;
+          bookDirection: 'ltr' | 'rtl' | null;
+          defaultDirection: 'ltr' | 'rtl' | null;
+        };
       }>()
       .notNull(),
     state: varchar('state', { length: 32 }).notNull().default('offered'),

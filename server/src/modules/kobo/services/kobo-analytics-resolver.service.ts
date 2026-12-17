@@ -4,6 +4,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../../db/db.module';
 import * as schema from '../../../db/schema';
+import { KOBO_READING_FORMATS } from '../../../common/constants/kobo-reading-formats';
 import { KoboBookAccessService } from './kobo-book-access.service';
 
 type Db = NodePgDatabase<typeof schema>;
@@ -50,7 +51,11 @@ export class KoboAnalyticsResolverService {
         .select({ id: schema.bookFiles.id })
         .from(schema.bookFiles)
         .where(
-          and(eq(schema.bookFiles.bookId, bookId), eq(schema.bookFiles.fileHash, snapHash), inArray(schema.bookFiles.format, ['epub', 'kepub'])),
+          and(
+            eq(schema.bookFiles.bookId, bookId),
+            eq(schema.bookFiles.fileHash, snapHash),
+            inArray(schema.bookFiles.format, [...KOBO_READING_FORMATS]),
+          ),
         );
 
       if (byHash.length === 1) {
@@ -65,7 +70,7 @@ export class KoboAnalyticsResolverService {
     if (book.primaryFileId == null) return { kind: 'skipped', reason: 'no_epub_file' };
 
     const primary = await this.db.query.bookFiles.findFirst({
-      where: and(eq(schema.bookFiles.id, book.primaryFileId), inArray(schema.bookFiles.format, ['epub', 'kepub'])),
+      where: and(eq(schema.bookFiles.id, book.primaryFileId), inArray(schema.bookFiles.format, [...KOBO_READING_FORMATS])),
       columns: { id: true },
     });
     if (!primary) return { kind: 'skipped', reason: 'no_epub_file' };

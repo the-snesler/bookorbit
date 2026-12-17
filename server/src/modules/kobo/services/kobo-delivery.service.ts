@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { open } from 'fs/promises';
-import { ConflictException, HttpException, Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { ConflictException, HttpException, Injectable, NotFoundException, Logger, Optional } from '@nestjs/common';
 import type { ReadAloudDeliveryPreference } from '@bookorbit/types';
 import { DeliveryArtifactService, type DeliveryArtifact } from '../../book/delivery-artifact.service';
 import { KoboDeliveryRepository } from '../kobo-delivery.repository';
@@ -12,6 +12,9 @@ import { KepubifyBinaryService } from './kepubify-binary.service';
 import { sanitizeLogValue } from '../../../common/utils/log-sanitize.utils';
 import { computeFileHashFromHandle } from '../../../common/utils/file-hash.utils';
 import { kepubContentDigest } from './kepub-content-digest';
+import { ComicRenditionService } from './comic/comic-rendition.service';
+import { KoboComicPolicyService } from './comic/kobo-comic-policy.service';
+import { COMIC_DELIVERY_FORMAT, comicPolicyKey, restoreComicPolicy, storeComicPolicy, type StoredComicPolicy } from './comic/comic-policy';
 
 export type KoboDeliveryRecord = NonNullable<Awaited<ReturnType<KoboDeliveryRepository['findCurrent']>>>;
 
@@ -33,6 +36,21 @@ export function isSettledDelivery(delivery: DeliveryStanding): boolean {
   return delivery.state === 'user_confirmed' || (delivery.state === 'transfer_observed' && !isUnconfirmedReplacement(delivery));
 }
 
+/** Sets an artifact's identity to the bytes at `path`, which replace the source's in the delivery. */
+async function describeConvertedCopy(artifact: DeliveryArtifact, path: string): Promise<void> {
+  const handle = await open(path, 'r');
+  try {
+    const hash = createHash('sha256');
+    for await (const chunk of handle.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
+    artifact.sha256 = hash.digest('hex');
+    artifact.fileHash = await computeFileHashFromHandle(handle);
+    artifact.sizeBytes = (await handle.stat()).size;
+    artifact.artifactId = artifact.sha256;
+  } finally {
+    await handle.close();
+  }
+}
+
 export function deliveryErrorCode(error: unknown): string | null {
   if (!(error instanceof HttpException)) return null;
   const response = error.getResponse();
@@ -50,6 +68,8 @@ export class KoboDeliveryService {
     private readonly artifacts: DeliveryArtifactService,
     private readonly conversion: KepubConversionService,
     private readonly binary: KepubifyBinaryService,
+    @Optional() private readonly comicPolicy?: KoboComicPolicyService,
+    @Optional() private readonly comics?: ComicRenditionService,
   ) {}
 
   async current(userId: number, deviceId: number, bookId: number) {
@@ -61,7 +81,9 @@ export class KoboDeliveryService {
   async offer(userId: number, deviceId: number, bookId: number, replacementVariant?: ReadAloudDeliveryPreference): Promise<KoboDeliveryRecord> {
     const startedAt = Date.now();
     const current = await this.current(userId, deviceId, bookId);
-    if (current && replacementVariant === undefined) {
+    // A comic whose policy changed is built again; the device keeps its copy until the new one is ready.
+    const outdatedComic = current && replacementVariant === undefined ? await this.isOutdatedComic(userId, current) : false;
+    if (current && replacementVariant === undefined && !outdatedComic) {
       if (!['prepared', 'cancelled'].includes(current.state)) return current;
       const previous = current.previousId ? await this.repository.findById(userId, deviceId, current.previousId) : null;
       if (previous) return previous;
@@ -90,8 +112,13 @@ export class KoboDeliveryService {
     let converterVersion: string | null = null;
     let contentDigest: string | undefined;
     let conversionRelease: (() => Promise<void>) | undefined;
+    let comic: StoredComicPolicy | undefined;
     try {
-      if (file.format === 'kepub') artifact.format = 'kepub';
+      if (file.format === 'cbz') {
+        const converted = await this.convertComic(userId, bookId, file.id, artifact);
+        conversionRelease = converted.release;
+        comic = converted.policy;
+      } else if (file.format === 'kepub') artifact.format = 'kepub';
       else if (
         file.format === 'epub' &&
         settings.convertToKepub &&
@@ -141,19 +168,51 @@ export class KoboDeliveryService {
           sourceFileId: file.id,
           metadata,
           options: {
-            hyphenate: settings.forceEnableHyphenation,
+            hyphenate: comic ? false : settings.forceEnableHyphenation,
             converterVersion,
             replacement: replacementVariant !== undefined,
             ...(contentDigest ? { kepubContentDigest: contentDigest } : {}),
+            ...(comic ? { comic } : {}),
           },
           state: replacementVariant === undefined ? 'offered' : 'prepared',
         },
-        replacementVariant !== undefined,
+        // A comic rebuilt for a changed policy supersedes the device's copy, so its progress is guarded like a replacement's.
+        replacementVariant !== undefined || outdatedComic,
       );
     } finally {
       await conversionRelease?.();
       await artifact.release();
     }
+  }
+
+  /**
+   * The Kobo copy of a comic. Throws `DELIVERY_PREPARING` while it is still being built, which sync
+   * answers by offering the book on a later sync.
+   */
+  private async convertComic(
+    userId: number,
+    bookId: number,
+    fileId: number,
+    artifact: DeliveryArtifact,
+  ): Promise<{ policy: StoredComicPolicy; release: () => Promise<void> }> {
+    const policy = await this.comicPolicy?.forBook(userId, fileId);
+    if (!policy || !this.comics) throw new ConflictException({ code: 'DELIVERY_ARTIFACT_UNAVAILABLE' });
+    const lease = await this.comics.acquireOrQueue({ bookId, sourcePath: artifact.path, sourceRevision: artifact.sourceRevision, policy });
+    if (!lease) throw new ConflictException({ code: 'DELIVERY_PREPARING' });
+    try {
+      await describeConvertedCopy(artifact, lease.path);
+    } catch (error) {
+      await lease.release();
+      throw error;
+    }
+    artifact.format = COMIC_DELIVERY_FORMAT;
+    return { policy: storeComicPolicy(policy), release: lease.release };
+  }
+
+  private async isOutdatedComic(userId: number, record: KoboDeliveryRecord): Promise<boolean> {
+    if (record.metadata.format !== COMIC_DELIVERY_FORMAT || record.sourceFileId === null || !this.comicPolicy) return false;
+    const policy = await this.comicPolicy.forBook(userId, record.sourceFileId);
+    return policy !== null && comicPolicyKey(policy) !== record.options.comic?.policyKey;
   }
 
   /**
@@ -168,7 +227,13 @@ export class KoboDeliveryService {
     bookId: number,
     deliveryId?: string,
   ): Promise<{ record: KoboDeliveryRecord; artifact: DeliveryArtifact }> {
-    const record = await this.offer(userId, deviceId, bookId);
+    const record = await this.offer(userId, deviceId, bookId).catch(async (error: unknown) => {
+      if (deliveryErrorCode(error) !== 'DELIVERY_PREPARING') throw error;
+      // A comic whose policy changed is converting again; until it is ready the device's copy is still the one to serve.
+      const current = await this.current(userId, deviceId, bookId);
+      if (current?.metadata.format !== COMIC_DELIVERY_FORMAT) throw error;
+      return current;
+    });
     if (deliveryId && record.id !== deliveryId) throw new NotFoundException('Delivery offer is no longer current');
     const replaceable = record.current && !record.options.replacement;
     let reason: string | null = null;
@@ -230,7 +295,29 @@ export class KoboDeliveryService {
     );
     let conversionRelease: (() => Promise<void>) | undefined;
     try {
-      if (record.metadata.format === 'kepub' && file.format !== 'kepub') {
+      if (record.metadata.format === COMIC_DELIVERY_FORMAT) {
+        // Built again from the policy the offer recorded. The output is reproducible, so a copy evicted
+        // from the cache comes back as the same bytes the device was promised.
+        const policy = restoreComicPolicy(record.options.comic);
+        if (!policy || !this.comics) throw new ConflictException({ code: 'DELIVERY_ARTIFACT_UNAVAILABLE' });
+        const lease = await this.comics.acquireOrQueue({
+          bookId: record.bookId,
+          sourcePath: artifact.path,
+          sourceRevision: artifact.sourceRevision,
+          policy,
+        });
+        if (!lease) throw new ConflictException({ code: 'DELIVERY_PREPARING' });
+        artifact.path = lease.path;
+        conversionRelease = lease.release;
+        const handle = await open(artifact.path, 'r');
+        try {
+          const hash = createHash('sha256');
+          for await (const chunk of handle.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
+          artifact.sha256 = hash.digest('hex');
+        } finally {
+          await handle.close();
+        }
+      } else if (record.metadata.format === 'kepub' && file.format !== 'kepub') {
         // Another converter may still write the same content, which the digest can confirm; without one it cannot be told.
         if ((await this.binary.getVersion()) !== record.options.converterVersion && !record.options.kepubContentDigest)
           throw new ConflictException({ code: 'DELIVERY_ARTIFACT_UNAVAILABLE' });

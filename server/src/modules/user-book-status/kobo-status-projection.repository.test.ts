@@ -146,7 +146,8 @@ describe('project', () => {
 
     const [upsert] = upsertStatements(db);
     expect(upsert!.sql).toContain('bf.id = bk.primary_file_id');
-    expect(upsert!.sql).toContain(`bf.format IN ('epub', 'kepub')`);
+    expect(upsert!.sql).toMatch(/bf\.format IN \(\$\d+, \$\d+, \$\d+\)/);
+    expect(upsert!.params).toEqual(expect.arrayContaining(['epub', 'kepub', 'cbz']));
   });
 
   it('marks only unsynced-eligible snapshot rows for the books that changed', async () => {

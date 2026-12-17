@@ -15,6 +15,7 @@
   },
   "scripts": {
     "setup:kobo-cloudscraper": "tsx src/scripts/setup-kobo-cloudscraper.ts",
+    "kobo:comic-sample": "tsx src/scripts/kobo-comic-sample.ts",
     "prestart": "pnpm --filter @bookorbit/types build && pnpm --filter @bookorbit/plugin-api build",
     "prestart:dev": "pnpm --filter @bookorbit/types build && pnpm --filter @bookorbit/plugin-api build",
     "prestart:debug": "pnpm --filter @bookorbit/types build && pnpm --filter @bookorbit/plugin-api build",

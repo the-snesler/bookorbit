@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 
+import { KOBO_COMIC_PROFILE_IDS } from '../modules/kobo/services/comic/comic-profiles';
 import { DEV_CLIENT_ORIGIN } from './dev-client-origin';
 
 const BOOLEAN_ENV_VALUES = ['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'];
@@ -136,6 +137,16 @@ const envSchema = z.object({
   OIDC_ALLOW_LOCAL_ISSUERS: booleanEnvFlag('OIDC_ALLOW_LOCAL_ISSUERS'),
   CSP_ALLOW_CLOUDFLARE_INSIGHTS: booleanEnvFlag('CSP_ALLOW_CLOUDFLARE_INSIGHTS'),
   SWAGGER_ENABLED: booleanEnvFlag('SWAGGER_ENABLED'),
+  KOBO_COMIC_CONVERSION: booleanEnvFlag('KOBO_COMIC_CONVERSION'),
+  KOBO_COMIC_PROFILE: z
+    .string()
+    .trim()
+    .refine((value) => value === '' || (KOBO_COMIC_PROFILE_IDS as string[]).includes(value), {
+      message: `KOBO_COMIC_PROFILE must be one of ${KOBO_COMIC_PROFILE_IDS.join('/')}`,
+    })
+    .optional(),
+  KOBO_COMIC_KOBO_SPANS: booleanEnvFlag('KOBO_COMIC_KOBO_SPANS'),
+  KOBO_COMIC_CACHE_MAX_GB: z.coerce.number().int().positive().max(10_000).optional(),
   KOBO_CLOUDSCRAPER_PYTHON: z
     .string()
     .transform((val) => val.trim())

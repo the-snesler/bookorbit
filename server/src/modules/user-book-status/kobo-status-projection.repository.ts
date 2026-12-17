@@ -5,6 +5,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { ReadStatus } from '@bookorbit/types';
 import { DB } from '../../db';
 import * as schema from '../../db/schema';
+import { KOBO_READING_FORMATS } from '../../common/constants/kobo-reading-formats';
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -94,7 +95,10 @@ export class KoboStatusProjectionRepository {
         now()
       FROM (VALUES ${values}) AS b(book_id)
       JOIN ${schema.books} AS bk ON bk.id = b.book_id
-      JOIN ${schema.bookFiles} AS bf ON bf.id = bk.primary_file_id AND bf.format IN ('epub', 'kepub')
+      JOIN ${schema.bookFiles} AS bf ON bf.id = bk.primary_file_id AND bf.format IN (${sql.join(
+        KOBO_READING_FORMATS.map((format) => sql`${format}`),
+        sql`, `,
+      )})
       LEFT JOIN ${schema.koboBookEntitlements} AS e ON e.user_id = ${userId} AND e.book_id = b.book_id
       ON CONFLICT (user_id, book_id) DO UPDATE
       SET last_modified_kobo = ${nowIso},

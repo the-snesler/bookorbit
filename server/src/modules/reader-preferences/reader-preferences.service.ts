@@ -205,6 +205,24 @@ export class ReaderPreferencesService {
     await this.repo.deletePreference(user.id, bookFileId);
   }
 
+  /**
+   * The reading direction the web reader stores for each of these comics, where the reader chose one.
+   * Only what a reader changes is stored, so a file without a `direction` key follows the defaults.
+   */
+  async findComicDirections(userId: number, bookFileIds: readonly number[]): Promise<Map<number, 'ltr' | 'rtl'>> {
+    const directions = new Map<number, 'ltr' | 'rtl'>();
+    if (bookFileIds.length === 0) return directions;
+    for (const [fileId, value] of await this.repo.findSettingForFiles(userId, bookFileIds, 'direction')) {
+      if (value === 'ltr' || value === 'rtl') directions.set(fileId, value);
+    }
+    return directions;
+  }
+
+  async findDefaultComicDirection(userId: number): Promise<'ltr' | 'rtl' | null> {
+    const value = await this.repo.findDefaultSetting(userId, 'cbx', 'direction');
+    return value === 'ltr' || value === 'rtl' ? value : null;
+  }
+
   async getAllDefaults(userId: number) {
     return this.repo.findAllDefaults(userId);
   }

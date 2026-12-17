@@ -2,7 +2,7 @@ vi.mock('fs/promises', () => ({ open: vi.fn(), stat: vi.fn(), mkdtemp: vi.fn(), 
 vi.mock('fs', () => ({ createReadStream: vi.fn() }));
 vi.mock('../../../common/utils/file-hash.utils', () => ({ computeFileHashFromHandle: vi.fn() }));
 
-import { ForbiddenException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { EventEmitter } from 'events';
 import { createReadStream } from 'fs';
@@ -332,5 +332,44 @@ describe('KoboDownloadService', () => {
     expect(rm).not.toHaveBeenCalled();
     stream.emit('close');
     expect(rm).toHaveBeenCalledExactlyOnceWith(TEMP_DIR, { recursive: true, force: true });
+  });
+
+  it('never streams a comic archive to a Kobo outside a device delivery', async () => {
+    setFile({ format: 'cbz', absolutePath: '/books/manga.cbz' });
+
+    await expect(service.streamBook(1, 11, reply as never)).rejects.toThrow(ConflictException);
+
+    expect(openMock).not.toHaveBeenCalled();
+    expect(reply.send).not.toHaveBeenCalled();
+  });
+
+  it('names a converted comic as the EPUB it is', async () => {
+    const release = vi.fn().mockResolvedValue(undefined);
+    const deliveries = {
+      prepareDownload: vi
+        .fn()
+        .mockResolvedValue({ record: { sourceFileId: 22 }, artifact: { format: 'comic_fxl', fileHash: DELIVERED_HASH, release } }),
+    };
+    const selections = { stream: vi.fn().mockResolvedValue(undefined) };
+    const deviceService = new KoboDownloadService(
+      deps.repository as never,
+      { record: deps.repository.registerDeliveredHash } as never,
+      deps.conversion as never,
+      deps.settings as never,
+      deps.access as never,
+      deps.audioless as never,
+      deliveries as never,
+      selections as never,
+    );
+
+    await deviceService.streamBook(1, 11, { ...reply, request: {} } as never, 101);
+
+    expect(selections.stream).toHaveBeenCalledWith(
+      expect.anything(),
+      'book-22.epub',
+      'application/epub+zip',
+      expect.anything(),
+      expect.any(Function),
+    );
   });
 });

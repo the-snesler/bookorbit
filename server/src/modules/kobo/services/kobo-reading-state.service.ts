@@ -22,6 +22,7 @@ import { KoboBookAccessService } from './kobo-book-access.service';
 import { KoboBookIdentityService } from './kobo-book-identity.service';
 import { KoboProgressBridgeService, type CanonicalProgressPoint } from './kobo-progress-bridge.service';
 import { KoboSettingsService } from './kobo-settings.service';
+import { COMIC_DELIVERY_FORMAT } from './comic/comic-policy';
 import { advanceIsoTimestamp, maxIsoTimestamp } from '../../../common/utils/iso-timestamp.utils';
 import { hasReachedProgressThreshold } from '../../../common/utils/progress-threshold.utils';
 import { sanitizeLogValue } from '../../../common/utils/log-sanitize.utils';
@@ -173,6 +174,12 @@ export class KoboReadingStateService {
     // A replacement copy opens wherever the device left it after the re-download, often its start, so
     // even once confirmed it may only move saved progress forward; its precise locations still count.
     const replacedCopy = !preparedPrevious && Boolean(delivery && (delivery.previousId || delivery.options.replacement));
+    if (delivery?.metadata?.format === COMIC_DELIVERY_FORMAT && incomingBookmark) {
+      // Temporary: records what a Kobo reports for a converted comic, to settle how its positions map to pages.
+      this.logger.log(
+        `[kobo.comic_location] [end] userId=${userId} deviceId=${sourceDeviceId} bookId=${bookId} deliveryId=${delivery.id} durationMs=${Date.now() - startedAt} state=${delivery.state} percent=${this.extractPercent(incomingBookmark) ?? 'none'} type="${sanitizeLogValue(this.extractKoboLocationType(incomingBookmark) ?? '')}" source="${sanitizeLogValue(this.extractKoboLocationSource(incomingBookmark) ?? '')}" value="${sanitizeLogValue(this.extractKoboLocationValue(incomingBookmark) ?? '')}" sourcePercent=${this.extractContentSourceProgressPercent(incomingBookmark) ?? 'none'} - comic bookmark received`,
+      );
+    }
     const locationSource = uncertainDelivery ? null : this.extractKoboLocationSource(mergedBookmark);
     const locationType = uncertainDelivery ? null : this.extractKoboLocationType(mergedBookmark);
     const locationValue = uncertainDelivery ? null : this.extractKoboLocationValue(mergedBookmark);
@@ -182,7 +189,7 @@ export class KoboReadingStateService {
     const resolvePrecise = async () => {
       if (precise === undefined)
         precise =
-          twoWayProgressSync && locationType === 'KoboSpan' && locationSource && locationValue
+          twoWayProgressSync && locationType === 'KoboSpan' && locationSource && locationValue && delivery?.metadata?.format !== COMIC_DELIVERY_FORMAT
             ? await this.progressBridge.koboBookmarkToCanonical(userId, bookId, locationSource, locationValue, sourceDeviceId)
             : null;
       return precise;

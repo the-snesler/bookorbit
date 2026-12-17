@@ -21,6 +21,8 @@ import { normalizeKoboLanguage, selectKoboIsbn } from './kobo-metadata.utils';
 import { KoboReadingStateService } from './kobo-reading-state.service';
 import { encodeSyncToken } from './kobo-sync-token';
 import { KoboTombstoneRepository, type KoboPendingRemoval } from '../kobo-tombstone.repository';
+import { KoboComicPolicyService, type ComicUserPolicy } from './comic/kobo-comic-policy.service';
+import { comicPolicyKey, type ComicDirection } from './comic/comic-policy';
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -78,6 +80,8 @@ type KoboDeliverySettings = {
   convertToKepub: boolean;
   forceEnableHyphenation: boolean;
   kepubConversionLimitMb: number;
+  /** Set when comics are converted for Kobo; null leaves CBZ books off the device. */
+  comic: ComicUserPolicy | null;
 };
 
 // EPUB3FL tells the device to use its fixed-layout renderer, which is what makes a comic fill
@@ -200,6 +204,7 @@ export class KoboSyncService {
     private readonly metadataExtractionService: MetadataExtractionService,
     private readonly tombstones: KoboTombstoneRepository,
     @Optional() private readonly deliveries?: KoboDeliveryService,
+    @Optional() private readonly comicPolicy?: KoboComicPolicyService,
   ) {}
 
   /**
@@ -840,6 +845,7 @@ export class KoboSyncService {
         continue;
       }
 
+      const offerStartedAt = Date.now();
       try {
         if (this.deliveries && snapshot) {
           const delivery = await this.deliveries.offer(userId, snapshot.deviceId, row.bookId);
@@ -848,12 +854,25 @@ export class KoboSyncService {
           book.deliveryId = delivery.id;
         }
       } catch (error) {
-        this.logger.warn(
-          `[kobo.delivery] [fail] userId=${userId} deviceId=${snapshot?.deviceId ?? 'none'} bookId=${row.bookId} code=${deliveryErrorCode(error) ?? 'none'} errorClass=${error instanceof Error ? error.name : 'Error'} error="${sanitizeLogValue(error instanceof Error ? error.message : String(error))}" - preparation deferred for retry`,
-        );
+        // A comic still converting, or waiting for room in the conversion queue, is expected rather than a
+        // failure: it is offered on a later sync, once its copy is ready.
+        const code = deliveryErrorCode(error);
+        const deferred = code === 'DELIVERY_PREPARING' || code === 'DELIVERY_BUSY';
+        if (deferred) {
+          this.logger.log(
+            `[kobo.delivery] [end] userId=${userId} deviceId=${snapshot?.deviceId ?? 'none'} bookId=${row.bookId} durationMs=${Date.now() - offerStartedAt} deferred=${code} - copy not ready, offered on a later sync`,
+          );
+        } else {
+          this.logger.warn(
+            `[kobo.delivery] [fail] userId=${userId} deviceId=${snapshot?.deviceId ?? 'none'} bookId=${row.bookId} durationMs=${Date.now() - offerStartedAt} code=${code ?? 'none'} errorClass=${error instanceof Error ? error.name : 'Error'} error="${sanitizeLogValue(error instanceof Error ? error.message : String(error))}" - preparation deferred for retry`,
+          );
+        }
         await this.db
           .update(schema.koboSnapshotBooks)
-          .set({ deliveryRetryAt: new Date(Date.now() + 300_000), deliveryFailureCode: 'DELIVERY_PREPARATION_FAILED' })
+          .set({
+            deliveryRetryAt: new Date(Date.now() + (code === 'DELIVERY_PREPARING' ? 60_000 : 300_000)),
+            deliveryFailureCode: deferred ? code : 'DELIVERY_PREPARATION_FAILED',
+          })
           .where(and(eq(schema.koboSnapshotBooks.snapshotId, snapshotId), eq(schema.koboSnapshotBooks.bookId, row.bookId)));
         continue;
       }
@@ -1201,8 +1220,15 @@ export class KoboSyncService {
     fileSizeBytes: number | null,
     settings: KoboDeliverySettings,
     isFixedLayout: boolean | null,
+    comicBookDirection: ComicDirection | null = null,
   ): KoboDeliveryInfo {
     const normalizedFormat = (fileFormat ?? 'epub').toLowerCase();
+
+    // A comic's copy changes with its policy, so the policy is part of the hash and a change re-announces the book.
+    if (normalizedFormat === 'cbz' && settings.comic) {
+      const revision = `comic|${comicPolicyKey({ ...settings.comic, bookDirection: comicBookDirection })}`;
+      return { format: 'EPUB3FL', hash: this.buildDeliveryHash('EPUB3FL', false, revision) };
+    }
 
     if (normalizedFormat === 'pdf') {
       return { format: 'PDF', hash: this.buildDeliveryHash('PDF', false) };
@@ -1316,6 +1342,7 @@ export class KoboSyncService {
       convertToKepub: settings?.twoWayProgressSync ? true : (settings?.convertToKepub ?? true),
       forceEnableHyphenation: settings?.forceEnableHyphenation ?? false,
       kepubConversionLimitMb: settings?.kepubConversionLimitMb ?? 100,
+      comic: (await this.comicPolicy?.forUser(userId)) ?? null,
     };
   }
 
@@ -1351,7 +1378,7 @@ export class KoboSyncService {
 
     return and(
       eq(schema.books.status, 'present'),
-      inArray(schema.bookFiles.format, ['epub', 'kepub']),
+      inArray(schema.bookFiles.format, this.comicPolicy?.enabled ? ['epub', 'kepub', 'cbz'] : ['epub', 'kepub']),
       libraryAccessFilter,
       membershipFilter,
       ...contentFilterClauses,
@@ -1427,10 +1454,23 @@ export class KoboSyncService {
     );
 
     const fixedLayoutByFileId = backfillFixedLayout ? await this.backfillFixedLayout(rows) : new Map<number, boolean>();
+    const comicDirections =
+      deliverySettings.comic && this.comicPolicy
+        ? await this.comicPolicy.bookDirections(
+            userId,
+            rows.filter((row) => row.fileFormat === 'cbz').map((row) => row.fileId),
+          )
+        : new Map<number, ComicDirection>();
 
     return rows.map((row) => {
       const isFixedLayout = row.isFixedLayout ?? fixedLayoutByFileId.get(row.fileId) ?? null;
-      const delivery = this.getDeliveryInfo(row.fileFormat, deliverySizeBytes(row), deliverySettings, isFixedLayout);
+      const delivery = this.getDeliveryInfo(
+        row.fileFormat,
+        deliverySizeBytes(row),
+        deliverySettings,
+        isFixedLayout,
+        comicDirections.get(row.fileId) ?? null,
+      );
       const identity = identitiesById.get(row.bookId);
       const coverImageId = identity
         ? this.bookIdentityService.buildVersionedCoverImageId(identity.coverImageId, row.coverUpdatedAt)

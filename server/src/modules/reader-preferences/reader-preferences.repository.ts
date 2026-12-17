@@ -1,11 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { SQL, and, eq, sql } from 'drizzle-orm';
+import { SQL, and, eq, inArray, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../db';
 import * as schema from '../../db/schema';
 
 type Db = NodePgDatabase<typeof schema>;
+
+const FILE_LOOKUP_BATCH_SIZE = 5000;
 
 /** A parameterised `text[]` literal, so `jsonb - text[]` never interpolates a key. */
 function textArray(values: string[]): SQL {
@@ -78,6 +80,34 @@ export class ReaderPreferencesRepository {
     await this.db
       .delete(schema.readerPreferences)
       .where(and(eq(schema.readerPreferences.userId, userId), eq(schema.readerPreferences.bookFileId, bookFileId)));
+  }
+
+  /** One setting as stored for each of these files, for the files whose row has that key. */
+  async findSettingForFiles(userId: number, bookFileIds: readonly number[], key: string): Promise<Map<number, unknown>> {
+    const values = new Map<number, unknown>();
+    for (let start = 0; start < bookFileIds.length; start += FILE_LOOKUP_BATCH_SIZE) {
+      const rows = await this.db
+        .select({ bookFileId: schema.readerPreferences.bookFileId, value: sql<unknown>`${schema.readerPreferences.settings} -> ${key}` })
+        .from(schema.readerPreferences)
+        .where(
+          and(
+            eq(schema.readerPreferences.userId, userId),
+            inArray(schema.readerPreferences.bookFileId, bookFileIds.slice(start, start + FILE_LOOKUP_BATCH_SIZE)),
+            sql`${schema.readerPreferences.settings} ? ${key}`,
+          ),
+        );
+      for (const row of rows) values.set(row.bookFileId, row.value);
+    }
+    return values;
+  }
+
+  async findDefaultSetting(userId: number, formatGroup: string, key: string): Promise<unknown> {
+    const [row] = await this.db
+      .select({ value: sql<unknown>`${schema.readerDefaultPreferences.settings} -> ${key}` })
+      .from(schema.readerDefaultPreferences)
+      .where(and(eq(schema.readerDefaultPreferences.userId, userId), eq(schema.readerDefaultPreferences.formatGroup, formatGroup)))
+      .limit(1);
+    return row?.value ?? null;
   }
 
   async findAllDefaults(userId: number) {

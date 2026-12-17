@@ -9,5 +9,6 @@ import { ReaderPreferencesService } from './reader-preferences.service';
   imports: [BookModule],
   controllers: [ReaderPreferencesController],
   providers: [ReaderPreferencesRepository, ReaderPreferencesService],
+  exports: [ReaderPreferencesService],
 })
 export class ReaderPreferencesModule {}

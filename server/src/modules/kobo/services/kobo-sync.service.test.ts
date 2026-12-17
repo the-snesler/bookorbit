@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
+import { ConflictException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import * as schema from '../../../db/schema';
 import { encodeSyncToken } from './kobo-sync-token';
 import { KoboSyncService, SYNC_PAGE_SIZE, SYNC_PAGE_TIME_BUDGET_MS, type KoboSyncPageCommit } from './kobo-sync.service';
@@ -920,6 +922,125 @@ describe('KoboSyncService', () => {
 
       expect(result.hasMore).toBe(false);
       expect(result.commit.offeredBookIds).toEqual([2, 3]);
+    });
+  });
+
+  describe('comic deliveries', () => {
+    const deliveries = { offer: vi.fn() };
+    const comicPolicy = {
+      enabled: true,
+      forUser: vi.fn().mockResolvedValue({ profileId: 'libra-colour', koboSpans: false, defaultDirection: 'rtl' }),
+      bookDirections: vi.fn().mockResolvedValue(new Map()),
+    };
+    const POLICY = { profileId: 'libra-colour', koboSpans: false, defaultDirection: 'rtl' };
+    const SETTINGS = { convertToKepub: true, forceEnableHyphenation: false, kepubConversionLimitMb: 100, comic: POLICY };
+
+    function makeComicService(db: ReturnType<typeof makeDb>, policy: typeof comicPolicy | null = comicPolicy) {
+      db.query.koboLibrarySnapshots.findFirst.mockResolvedValue({ id: 22, userId: 7, deviceId: 101 });
+      return new KoboSyncService(
+        db as never,
+        bookAccessService as never,
+        readingStateService as never,
+        contentFilterRepository as never,
+        bookIdentityService as never,
+        queryBuilder as never,
+        smartScopeService as never,
+        metadataExtractionService as never,
+        tombstoneRepository as never,
+        deliveries as never,
+        (policy ?? undefined) as never,
+      );
+    }
+
+    function pageWithComic(db: ReturnType<typeof makeDb>) {
+      const service = makeComicService(db);
+      vi.spyOn(service as any, 'fetchEligibleBooksByIds').mockResolvedValue(new Map([[5, { ...makeBook(5), deliveryFormat: 'EPUB3FL' }]]));
+      return (service as any).getPageFromSnapshot(
+        7,
+        101,
+        22,
+        'tok',
+        'https://base',
+        new Map(),
+        () => Promise.resolve(new Set([5])),
+        Date.now() + SYNC_PAGE_TIME_BUDGET_MS,
+      );
+    }
+
+    it('announces a converted comic as fixed layout, under a hash that moves with its policy', () => {
+      const service = makeComicService(makeDb());
+      const info = (service as any).getDeliveryInfo('cbz', 400_000_000, SETTINGS, null);
+
+      expect(info.format).toBe('EPUB3FL');
+      expect((service as any).getDeliveryInfo('cbz', 1, SETTINGS, null).hash).toBe(info.hash);
+      for (const changed of [
+        (service as any).getDeliveryInfo('cbz', 1, SETTINGS, null, 'ltr'),
+        (service as any).getDeliveryInfo('cbz', 1, { ...SETTINGS, comic: { ...POLICY, profileId: 'clara' } }, null),
+        (service as any).getDeliveryInfo('cbz', 1, { ...SETTINGS, comic: { ...POLICY, koboSpans: true } }, null),
+        (service as any).getDeliveryInfo('cbz', 1, { ...SETTINGS, comic: { ...POLICY, defaultDirection: 'ltr' } }, null),
+      ]) {
+        expect(changed.hash).not.toBe(info.hash);
+      }
+    });
+
+    it('lets comics onto the device only while conversion is on', async () => {
+      const formats = async (policy: typeof comicPolicy | null) => {
+        const service = makeComicService(makeDb(), policy);
+        const where = await (service as any).buildEligibleBooksWhereClause(9, new Map());
+        return new PgDialect().sqlToQuery(where).params;
+      };
+
+      expect(await formats(comicPolicy)).toContain('cbz');
+      expect(await formats({ ...comicPolicy, enabled: false })).not.toContain('cbz');
+      expect(await formats(null)).not.toContain('cbz');
+    });
+
+    it('announces a prepared comic copy as fixed layout', async () => {
+      deliveries.offer.mockResolvedValue({ id: 'delivery-5', metadata: { sizeBytes: 4321, format: 'comic_fxl' } });
+
+      const result = await pageWithComic(makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] }));
+
+      const download = result.entitlements[0].NewEntitlement.BookMetadata.DownloadUrls[0];
+      expect(download).toMatchObject({ Format: 'EPUB3FL', Size: 4321 });
+      expect(result.commit.offeredBookIds).toEqual([5]);
+    });
+
+    it('holds a comic back for a minute while its copy converts, without counting it a failure', async () => {
+      deliveries.offer.mockRejectedValue(new ConflictException({ code: 'DELIVERY_PREPARING' }));
+      vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const db = makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] });
+
+      const result = await pageWithComic(db);
+      vi.mocked(Date.now).mockRestore();
+
+      expect(result.entitlements).toEqual([]);
+      expect(result.commit.offeredBookIds).toEqual([]);
+      expect(db.__updateChains[0]!.set).toHaveBeenCalledWith({ deliveryRetryAt: new Date(1_060_000), deliveryFailureCode: 'DELIVERY_PREPARING' });
+    });
+
+    it('waits five minutes for room when the conversion queue is full, without counting it a failure', async () => {
+      deliveries.offer.mockRejectedValue(new ConflictException({ code: 'DELIVERY_BUSY' }));
+      vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const db = makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] });
+
+      await pageWithComic(db);
+      vi.mocked(Date.now).mockRestore();
+
+      expect(db.__updateChains[0]!.set).toHaveBeenCalledWith({ deliveryRetryAt: new Date(1_300_000), deliveryFailureCode: 'DELIVERY_BUSY' });
+    });
+
+    it('still backs off for five minutes when preparing a book fails', async () => {
+      deliveries.offer.mockRejectedValue(new ConflictException({ code: 'COMIC_CONVERSION_FAILED' }));
+      vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const db = makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] });
+
+      await pageWithComic(db);
+      vi.mocked(Date.now).mockRestore();
+
+      expect(db.__updateChains[0]!.set).toHaveBeenCalledWith({
+        deliveryRetryAt: new Date(1_300_000),
+        deliveryFailureCode: 'DELIVERY_PREPARATION_FAILED',
+      });
     });
   });
 

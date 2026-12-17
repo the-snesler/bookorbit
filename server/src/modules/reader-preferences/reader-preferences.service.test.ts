@@ -56,6 +56,8 @@ const mockRepo = {
   deleteDefault: vi.fn<(...args: [number, string]) => Promise<void>>(),
   patchPreference: vi.fn<(...args: [number, number, Record<string, unknown>, string[]]) => Promise<void>>(),
   patchDefault: vi.fn<(...args: [number, string, Record<string, unknown>, Record<string, unknown>]) => Promise<void>>(),
+  findSettingForFiles: vi.fn<(...args: [number, readonly number[], string]) => Promise<Map<number, unknown>>>(),
+  findDefaultSetting: vi.fn<(...args: [number, string, string]) => Promise<unknown>>(),
 };
 
 const mockBookService = {
@@ -656,5 +658,48 @@ describe('ReaderPreferencesService', () => {
         expect(mockRepo.upsertPreference).toHaveBeenCalledWith(7, 41, { direction: 'rtl' });
       });
     });
+  });
+});
+
+describe('ReaderPreferencesService comic directions', () => {
+  const service = new ReaderPreferencesService(mockRepo as unknown as ReaderPreferencesRepository, mockBookService as unknown as BookService);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('returns the direction each comic stores, ignoring anything that is not one', async () => {
+    mockRepo.findSettingForFiles.mockResolvedValueOnce(
+      new Map<number, unknown>([
+        [1, 'rtl'],
+        [2, 'ltr'],
+        [3, 'sideways'],
+        [4, null],
+      ]),
+    );
+
+    const directions = await service.findComicDirections(7, [1, 2, 3, 4, 5]);
+
+    expect(mockRepo.findSettingForFiles).toHaveBeenCalledWith(7, [1, 2, 3, 4, 5], 'direction');
+    expect(directions).toEqual(
+      new Map([
+        [1, 'rtl'],
+        [2, 'ltr'],
+      ]),
+    );
+  });
+
+  it('does not query for no files', async () => {
+    await expect(service.findComicDirections(7, [])).resolves.toEqual(new Map());
+    expect(mockRepo.findSettingForFiles).not.toHaveBeenCalled();
+  });
+
+  it("reads the default direction from the user's comic defaults", async () => {
+    mockRepo.findDefaultSetting.mockResolvedValueOnce('rtl').mockResolvedValueOnce(null).mockResolvedValueOnce(42);
+
+    await expect(service.findDefaultComicDirection(7)).resolves.toBe('rtl');
+    await expect(service.findDefaultComicDirection(7)).resolves.toBeNull();
+    await expect(service.findDefaultComicDirection(7)).resolves.toBeNull();
+    expect(mockRepo.findDefaultSetting).toHaveBeenCalledWith(7, 'cbx', 'direction');
   });
 });

@@ -3,6 +3,7 @@ import { and, eq, inArray, lt, lte, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DB } from '../../db';
 import * as schema from '../../db/schema';
+import { KOBO_READING_FORMATS } from '../../common/constants/kobo-reading-formats';
 
 @Injectable()
 export class KoboReadingProgressRepository {
@@ -13,7 +14,7 @@ export class KoboReadingProgressRepository {
       .select({ fileId: schema.bookFiles.id })
       .from(schema.books)
       .innerJoin(schema.bookFiles, eq(schema.bookFiles.id, schema.books.primaryFileId))
-      .where(and(eq(schema.books.id, bookId), inArray(schema.bookFiles.format, ['epub', 'kepub'])))
+      .where(and(eq(schema.books.id, bookId), inArray(schema.bookFiles.format, [...KOBO_READING_FORMATS])))
       .limit(1);
     return file?.fileId ?? null;
   }
@@ -22,7 +23,7 @@ export class KoboReadingProgressRepository {
     const [file] = await this.db
       .select({ id: schema.bookFiles.id })
       .from(schema.bookFiles)
-      .where(and(eq(schema.bookFiles.id, fileId), eq(schema.bookFiles.bookId, bookId), inArray(schema.bookFiles.format, ['epub', 'kepub'])))
+      .where(and(eq(schema.bookFiles.id, fileId), eq(schema.bookFiles.bookId, bookId), inArray(schema.bookFiles.format, [...KOBO_READING_FORMATS])))
       .limit(1);
     return Boolean(file);
   }

@@ -696,13 +696,13 @@ describe('KoboReadingStateService', () => {
       return { db, updateChain };
     }
 
-    it('includes native KEPUB in the scoped primary-file lookup for hub bookmark delivery', async () => {
+    it('includes native KEPUB and comics in the scoped primary-file lookup for hub bookmark delivery', async () => {
       const { db } = makeRefreshableDb();
       const capture = createCapturingDb();
       db.select = capture.db.select.bind(capture.db) as never;
       await makeService(db).getRawState(1, 44);
       expect(capture.queries).toHaveLength(1);
-      expect(capture.queries[0]!.params).toEqual([44, 'epub', 'kepub', 1]);
+      expect(capture.queries[0]!.params).toEqual([44, 'epub', 'kepub', 'cbz', 1]);
     });
 
     it('finishes the book on the Kobo when another reader carried it to the end', async () => {

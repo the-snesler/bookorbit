@@ -8,6 +8,7 @@ import { BookAliasModule } from '../book-alias/book-alias.module';
 import { BookCoverStoreModule } from '../book-cover-store/book-cover-store.module';
 import { MetadataModule } from '../metadata/metadata.module';
 import { PositionConverterModule } from '../position-converter/position-converter.module';
+import { ReaderPreferencesModule } from '../reader-preferences/reader-preferences.module';
 import { EpubModule } from '../reader/epub/epub.module';
 import { BookmarkModule } from '../bookmark/bookmark.module';
 import { ReadingSessionModule } from '../reading-session/reading-session.module';
@@ -49,6 +50,8 @@ import { KoboSyncService } from './services/kobo-sync.service';
 import { KoboThumbnailService } from './services/kobo-thumbnail.service';
 import { KoboAnalyticsResolverService } from './services/kobo-analytics-resolver.service';
 import { KoboAnalyticsService } from './services/kobo-analytics.service';
+import { ComicRenditionService } from './services/comic/comic-rendition.service';
+import { KoboComicPolicyService } from './services/comic/kobo-comic-policy.service';
 
 @Module({
   imports: [
@@ -62,6 +65,7 @@ import { KoboAnalyticsService } from './services/kobo-analytics.service';
     BookCoverStoreModule,
     MetadataModule,
     PositionConverterModule,
+    ReaderPreferencesModule,
     EpubModule,
     UserModule,
     UserBookStatusModule,
@@ -99,6 +103,8 @@ import { KoboAnalyticsService } from './services/kobo-analytics.service';
     KoboProxyService,
     KoboAnalyticsResolverService,
     KoboAnalyticsService,
+    ComicRenditionService,
+    KoboComicPolicyService,
   ],
   exports: [KepubConversionService, KoboSettingsService],
 })

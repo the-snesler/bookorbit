@@ -9,23 +9,13 @@ import { imageContentTypeFromPath } from '../../../common/image-content-type';
 import { detectComicContainerFormat } from '../../../common/comic-format-detect';
 import { createCbzZipEntryReadStream, readCbzZipIndex, type CbzZipEntry } from '../../../common/cbz-zip-reader';
 import { compareArchiveEntryNames } from '../../../common/archive-entry-sort';
+import { isComicImageName as isImage, isHiddenArchivePath as isHidden, listCbzPages } from '../../../common/comic-pages';
 import { cb7PagePath, extractCb7ToDisk, removeCb7Extraction } from './cb7-disk-extraction';
 
 import type { RequestUser } from '../../../common/types/request-user';
 import { BookService } from '../../book/book.service';
 
 // ── Shared helpers ─────────────────────────────────────────────────────────────
-
-const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif']);
-
-function isImage(name: string): boolean {
-  const dot = name.lastIndexOf('.');
-  return dot !== -1 && IMAGE_EXTS.has(name.substring(dot).toLowerCase());
-}
-
-function isHidden(name: string): boolean {
-  return name.split('/').some((p) => p.startsWith('.'));
-}
 
 function mimeForExt(name: string): string {
   return imageContentTypeFromPath(name);
@@ -200,10 +190,7 @@ export class CbzService implements OnModuleDestroy {
     // Not cached: the reader also answers null for a transient read error, which a retry should get past.
     if (!index) throw new UnprocessableEntityException('CBZ archive is unreadable');
 
-    const entries = index.entries
-      .filter((entry) => !entry.name.endsWith('/') && !isHidden(entry.name) && isImage(entry.name))
-      .filter((entry) => (entry.compression === 0 || entry.compression === 8) && entry.compressedSize > 0)
-      .sort((a, b) => compareArchiveEntryNames(a.name, b.name));
+    const entries = listCbzPages(index.entries);
     this.zipIndex.set(fileId, { stamp, value: entries });
     return entries;
   }

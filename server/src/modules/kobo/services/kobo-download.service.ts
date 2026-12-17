@@ -4,7 +4,16 @@ import type { FileHandle } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, Optional, OnModuleInit } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  Optional,
+  OnModuleInit,
+} from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 
@@ -18,6 +27,7 @@ import { KoboDownloadRepository } from '../kobo-download.repository';
 import { KoboBookAccessService } from './kobo-book-access.service';
 import { KepubConversionService } from './kepub-conversion.service';
 import { KoboSettingsService } from './kobo-settings.service';
+import { COMIC_DELIVERY_FORMAT } from './comic/comic-policy';
 
 /** A narration-free rebuild, living in a temp directory for the length of one download. */
 interface AudiolessCopy {
@@ -31,6 +41,12 @@ const MIME: Record<string, string> = {
   'kepub.epub': 'application/epub+zip',
   pdf: 'application/pdf',
 };
+
+function deliveryExtension(format: string): string {
+  if (format === 'kepub') return 'kepub.epub';
+  if (format === COMIC_DELIVERY_FORMAT) return 'epub';
+  return format;
+}
 
 @Injectable()
 export class KoboDownloadService implements OnModuleInit {
@@ -72,8 +88,8 @@ export class KoboDownloadService implements OnModuleInit {
       this.transfers.set(reply.request, transfer);
       return this.selections.stream(
         artifact,
-        `book-${record.sourceFileId}.${artifact.format === 'kepub' ? 'kepub.epub' : artifact.format}`,
-        MIME[artifact.format] ?? 'application/epub+zip',
+        `book-${record.sourceFileId}.${deliveryExtension(artifact.format)}`,
+        MIME[deliveryExtension(artifact.format)] ?? 'application/epub+zip',
         reply,
         () => {
           transfer.consumed = true;
@@ -94,6 +110,9 @@ export class KoboDownloadService implements OnModuleInit {
     if (format === 'pdf') {
       return this.streamFile(file.absolutePath, file.id, format, reply);
     }
+
+    // A comic reaches a Kobo only as the copy a device delivery converts; the archive itself is unreadable there.
+    if (format === 'cbz') throw new ConflictException({ code: 'DELIVERY_ARTIFACT_UNAVAILABLE' });
 
     if (format === 'kepub') {
       return this.streamFile(file.absolutePath, file.id, 'kepub.epub', reply);

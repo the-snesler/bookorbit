@@ -79,6 +79,14 @@ export const readAloudConfig = registerAs('readAloud', () => {
   };
 });
 
+/** Comics delivered to Kobo devices as fixed-layout EPUBs, converted on the server. Off unless the operator turns it on. */
+export const koboComicsConfig = registerAs('koboComics', () => ({
+  enabled: parseBooleanFlag(process.env.KOBO_COMIC_CONVERSION, false),
+  profile: process.env.KOBO_COMIC_PROFILE?.trim() || 'libra-colour',
+  koboSpans: parseBooleanFlag(process.env.KOBO_COMIC_KOBO_SPANS, false),
+  cacheMaxBytes: parsePositiveInteger(process.env.KOBO_COMIC_CACHE_MAX_GB, 20) * 1024 * 1024 * 1024,
+}));
+
 /** External audio tools. The binaries are looked up on PATH unless an absolute path is given. */
 export const audioToolsConfig = registerAs('audioTools', () => ({
   ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',
