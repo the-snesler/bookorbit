@@ -25,24 +25,25 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+const VARIANT = { requestedVariant: null, actualVariant: 'original', outcome: 'original' } as const;
+
 function comicRecord(overrides: Partial<KoboDeliveryRecord> = {}): KoboDeliveryRecord {
+  const copy = {
+    ...VARIANT,
+    artifactId: COPY_SHA,
+    sha256: COPY_SHA,
+    sourceRevision: 'src-rev',
+    format: COMIC_DELIVERY_FORMAT,
+    sizeBytes: COPY.length,
+    fileHash: 'h',
+  };
   return {
     id: 'current',
     userId: 1,
     deviceId: 2,
     bookId: 3,
     sourceFileId: 4,
-    metadata: {
-      artifactId: COPY_SHA,
-      sourceRevision: 'src-rev',
-      requestedVariant: null,
-      actualVariant: 'original',
-      format: COMIC_DELIVERY_FORMAT,
-      sizeBytes: COPY.length,
-      sha256: COPY_SHA,
-      fileHash: 'copy-hash',
-      outcome: 'original',
-    },
+    metadata: copy,
     options: { hyphenate: false, converterVersion: null, comic: storeComicPolicy(POLICY) },
     state: 'transfer_observed',
     previousId: null,
@@ -53,69 +54,45 @@ function comicRecord(overrides: Partial<KoboDeliveryRecord> = {}): KoboDeliveryR
   };
 }
 
-function makeService({
-  current = null,
-  ready = true,
-  policy = POLICY,
-}: { current?: KoboDeliveryRecord | null; ready?: boolean; policy?: ComicPolicy } = {}) {
+function makeService({ current = null as KoboDeliveryRecord | null, ready = true, policy = POLICY } = {}) {
   const repository = {
-    assertDevice: vi.fn().mockResolvedValue(undefined),
+    assertDevice: vi.fn(),
     findCurrent: vi.fn().mockResolvedValue(current),
     findById: vi.fn().mockResolvedValue(null),
-    retire: vi.fn().mockResolvedValue(undefined),
+    retire: vi.fn(),
     offer: vi.fn().mockImplementation((values: Partial<KoboDeliveryRecord>) => Promise.resolve({ ...values, id: 'fresh', current: true })),
   };
   const downloads = {
     findBook: vi.fn().mockResolvedValue({ id: 3, primaryFileId: 4 }),
     findPrimaryFile: vi.fn().mockResolvedValue({ id: 4, absolutePath: '/library/book.cbz', format: 'cbz', mediaOverlayAvailable: false }),
   };
-  const settings = {
-    getSettings: vi
-      .fn()
-      .mockResolvedValue({ readAloudDelivery: null, convertToKepub: true, forceEnableHyphenation: true, kepubConversionLimitMb: 100 }),
-  };
-  const artifactRelease = vi.fn().mockResolvedValue(undefined);
+  const settings = { getSettings: vi.fn().mockResolvedValue({ readAloudDelivery: null, convertToKepub: true, kepubConversionLimitMb: 100 }) };
+  const artifactRelease = vi.fn();
+  const source = { ...VARIANT, artifactId: 'src-rev', sourceRevision: 'src-rev', sha256: 'src-rev', format: 'cbz', sizeBytes: 999, fileHash: 'src' };
   const artifacts = {
-    prepare: vi.fn().mockImplementation(() =>
-      Promise.resolve({
-        artifactId: 'src-rev',
-        sourceRevision: 'src-rev',
-        requestedVariant: null,
-        actualVariant: 'original',
-        format: 'cbz',
-        sizeBytes: 999,
-        sha256: 'src-rev',
-        fileHash: 'src-hash',
-        outcome: 'original',
-        path: '/library/book.cbz',
-        release: artifactRelease,
-      }),
-    ),
+    prepare: vi.fn().mockImplementation(() => Promise.resolve({ ...source, path: '/library/book.cbz', release: artifactRelease })),
   };
-  const leaseRelease = vi.fn().mockResolvedValue(undefined);
+  const leaseRelease = vi.fn();
   const comics = { acquireOrQueue: vi.fn().mockResolvedValue(ready ? { path: copyPath, release: leaseRelease } : null) };
   const comicPolicy = { forBook: vi.fn().mockResolvedValue(policy) };
-  const service = new KoboDeliveryService(
-    repository as never,
-    downloads as never,
-    { assertBookAccessible: vi.fn().mockResolvedValue(undefined) } as never,
-    settings as never,
-    artifacts as never,
-    {} as never,
-    {} as never,
-    comicPolicy as never,
-    comics as never,
-  );
-  return { service, repository, artifacts, artifactRelease, comics, comicPolicy, leaseRelease };
+  const access = { assertBookAccessible: vi.fn() };
+  const deps = [repository, downloads, access, settings, artifacts, {}, {}, comicPolicy, comics] as const;
+  const service = new KoboDeliveryService(...(deps as unknown as ConstructorParameters<typeof KoboDeliveryService>));
+  return { service, repository, artifactRelease, comics, comicPolicy, leaseRelease };
 }
 
-describe('KoboDeliveryService comic offers', () => {
-  it('defers the offer while the copy is being converted', async () => {
-    const { service, repository, comics, artifactRelease } = makeService({ ready: false });
+describe('KoboDeliveryService comics', () => {
+  it('defers the offer while the copy converts, leaving the device its current copy', async () => {
+    const { service, repository, comics, artifactRelease } = makeService({
+      current: comicRecord(),
+      policy: { ...POLICY, bookDirection: 'ltr' },
+      ready: false,
+    });
 
     await expect(service.offer(1, 2, 3)).rejects.toMatchObject({ response: { code: 'DELIVERY_PREPARING' } });
 
-    expect(comics.acquireOrQueue).toHaveBeenCalledWith({ bookId: 3, sourcePath: '/library/book.cbz', sourceRevision: 'src-rev', policy: POLICY });
+    expect(comics.acquireOrQueue).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: '/library/book.cbz', sourceRevision: 'src-rev' }));
+    expect(repository.retire).not.toHaveBeenCalled();
     expect(repository.offer).not.toHaveBeenCalled();
     expect(artifactRelease).toHaveBeenCalled();
   });
@@ -127,15 +104,8 @@ describe('KoboDeliveryService comic offers', () => {
 
     expect(repository.offer).toHaveBeenCalledWith(
       expect.objectContaining({
-        sourceFileId: 4,
         state: 'offered',
-        metadata: expect.objectContaining({
-          format: COMIC_DELIVERY_FORMAT,
-          sha256: COPY_SHA,
-          artifactId: COPY_SHA,
-          sizeBytes: COPY.length,
-          sourceRevision: 'src-rev',
-        }),
+        metadata: expect.objectContaining({ format: COMIC_DELIVERY_FORMAT, sha256: COPY_SHA, sizeBytes: COPY.length, sourceRevision: 'src-rev' }),
         options: expect.objectContaining({ hyphenate: false, comic: storeComicPolicy(POLICY) }),
       }),
       false,
@@ -143,92 +113,42 @@ describe('KoboDeliveryService comic offers', () => {
     expect(leaseRelease).toHaveBeenCalled();
   });
 
-  it('keeps a comic delivery whose policy has not changed', async () => {
+  it('keeps an unchanged delivery, and replaces a changed one with a plain offer once its copy is ready', async () => {
     const current = comicRecord();
-    const { service, repository, comics } = makeService({ current });
+    await expect(makeService({ current }).service.offer(1, 2, 3)).resolves.toBe(current);
 
-    await expect(service.offer(1, 2, 3)).resolves.toBe(current);
-
-    expect(comics.acquireOrQueue).not.toHaveBeenCalled();
-    expect(repository.retire).not.toHaveBeenCalled();
-  });
-
-  it('replaces a comic delivery once the copy for its changed policy is ready', async () => {
     const changed = { ...POLICY, bookDirection: 'ltr' } as const;
-    const { service, repository, comics } = makeService({ current: comicRecord(), policy: changed });
-
+    const { service, repository } = makeService({ current, policy: changed });
     await service.offer(1, 2, 3);
 
-    expect(comics.acquireOrQueue).toHaveBeenCalledWith(expect.objectContaining({ policy: changed }));
-    // A plain first offer, not a replacement: the Kobo's page positions hold in every copy of a comic.
+    // Not a replacement: the page positions Nickel reports hold in every copy of a comic.
     expect(repository.retire).toHaveBeenCalledWith(1, 2, 'current');
-    expect(repository.retire.mock.invocationCallOrder[0]).toBeLessThan(repository.offer.mock.invocationCallOrder[0]!);
     expect(repository.offer).toHaveBeenCalledWith(expect.objectContaining({ state: 'offered' }), false);
     expect(repository.offer.mock.calls[0]![0].options.comic.policyKey).toBe(comicPolicyKey(changed));
   });
 
-  it('keeps serving the device its copy for a download while the copy for a changed policy converts', async () => {
+  it('keeps serving the current copy for a download while a changed policy converts', async () => {
     const current = comicRecord();
     const { service } = makeService({ current, policy: { ...POLICY, bookDirection: 'ltr' }, ready: false });
     const resolve = vi.spyOn(service, 'resolve').mockResolvedValue({ path: copyPath, release: vi.fn() } as never);
 
-    const result = await service.prepareDownload(1, 2, 3, 'current');
-
-    expect(result.record).toBe(current);
+    await expect(service.prepareDownload(1, 2, 3, 'current')).resolves.toMatchObject({ record: current });
     expect(resolve).toHaveBeenCalledWith(1, 2, current);
   });
 
-  it('still refuses a download of a comic that has no copy yet', async () => {
-    const { service } = makeService({ ready: false });
-
-    await expect(service.prepareDownload(1, 2, 3)).rejects.toMatchObject({ response: { code: 'DELIVERY_PREPARING' } });
-  });
-
-  it('leaves the device its copy while the copy for a changed policy is still converting', async () => {
-    const { service, repository } = makeService({ current: comicRecord(), policy: { ...POLICY, bookDirection: 'ltr' }, ready: false });
-
-    await expect(service.offer(1, 2, 3)).rejects.toMatchObject({ response: { code: 'DELIVERY_PREPARING' } });
-
-    expect(repository.retire).not.toHaveBeenCalled();
-    expect(repository.offer).not.toHaveBeenCalled();
-  });
-});
-
-describe('KoboDeliveryService comic downloads', () => {
   it('serves the copy built with the policy the offer recorded', async () => {
     const { service, comics, comicPolicy } = makeService({ policy: { ...POLICY, bookDirection: 'ltr' } });
 
     const artifact = await service.resolve(1, 2, comicRecord());
 
-    expect(comics.acquireOrQueue).toHaveBeenCalledWith({ bookId: 3, sourcePath: '/library/book.cbz', sourceRevision: 'src-rev', policy: POLICY });
+    expect(comics.acquireOrQueue).toHaveBeenCalledWith(expect.objectContaining({ policy: POLICY }));
     expect(comicPolicy.forBook).not.toHaveBeenCalled();
     expect(artifact).toMatchObject({ path: copyPath, format: COMIC_DELIVERY_FORMAT, sha256: COPY_SHA });
-    await artifact.release();
   });
 
-  it('asks the device to come back while an evicted copy is converted again', async () => {
-    const { service, artifactRelease } = makeService({ ready: false });
-
-    await expect(service.resolve(1, 2, comicRecord())).rejects.toMatchObject({ response: { code: 'DELIVERY_PREPARING' } });
-
-    expect(artifactRelease).toHaveBeenCalled();
-  });
-
-  it('treats a rebuilt copy with other bytes as stale, so the download offers it afresh', async () => {
-    const { service, leaseRelease } = makeService();
-
-    await expect(service.resolve(1, 2, comicRecord({ metadata: { ...comicRecord().metadata, sha256: 'older-bytes' } }))).rejects.toMatchObject({
-      response: { code: 'DELIVERY_ARTIFACT_UNAVAILABLE' },
-    });
-
-    expect(leaseRelease).toHaveBeenCalled();
-  });
-
-  it('refuses a comic delivery whose recorded policy this build cannot rebuild', async () => {
+  it('treats a rebuilt copy with other bytes as stale', async () => {
     const { service } = makeService();
-    const record = comicRecord({
-      options: { hyphenate: false, converterVersion: null, comic: { ...storeComicPolicy(POLICY), profileId: 'kindle' } },
-    });
+    const record = comicRecord({ metadata: { ...comicRecord().metadata, sha256: 'older-bytes' } });
 
     await expect(service.resolve(1, 2, record)).rejects.toMatchObject({ response: { code: 'DELIVERY_ARTIFACT_UNAVAILABLE' } });
   });

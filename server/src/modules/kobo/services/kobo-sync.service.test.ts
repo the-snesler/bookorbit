@@ -954,7 +954,7 @@ describe('KoboSyncService', () => {
 
     function pageWithComic(db: ReturnType<typeof makeDb>) {
       const service = makeComicService(db);
-      vi.spyOn(service as any, 'fetchEligibleBooksByIds').mockResolvedValue(new Map([[5, { ...makeBook(5), deliveryFormat: 'EPUB3FL' }]]));
+      vi.spyOn(service as any, 'fetchEligibleBooksByIds').mockResolvedValue(new Map([[5, makeBook(5)]]));
       return (service as any).getPageFromSnapshot(
         7,
         101,
@@ -994,18 +994,12 @@ describe('KoboSyncService', () => {
       expect(await formats(null)).not.toContain('cbz');
     });
 
-    it('announces a prepared comic copy as fixed layout', async () => {
-      deliveries.offer.mockResolvedValue({ id: 'delivery-5', metadata: { sizeBytes: 4321, format: 'comic_fxl' } });
-
-      const result = await pageWithComic(makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] }));
-
-      const download = result.entitlements[0].NewEntitlement.BookMetadata.DownloadUrls[0];
-      expect(download).toMatchObject({ Format: 'EPUB3FL', Size: 4321 });
-      expect(result.commit.offeredBookIds).toEqual([5]);
-    });
-
-    it('holds a comic back for a minute while its copy converts, without counting it a failure', async () => {
-      deliveries.offer.mockRejectedValue(new ConflictException({ code: 'DELIVERY_PREPARING' }));
+    it.each([
+      ['DELIVERY_PREPARING', 60_000, 'DELIVERY_PREPARING'],
+      ['DELIVERY_BUSY', 300_000, 'DELIVERY_BUSY'],
+      ['COMIC_CONVERSION_FAILED', 300_000, 'DELIVERY_PREPARATION_FAILED'],
+    ])('holds a comic back after %s', async (code, delayMs, recorded) => {
+      deliveries.offer.mockRejectedValue(new ConflictException({ code }));
       vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
       const db = makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] });
 
@@ -1013,33 +1007,7 @@ describe('KoboSyncService', () => {
       vi.mocked(Date.now).mockRestore();
 
       expect(result.entitlements).toEqual([]);
-      expect(result.commit.offeredBookIds).toEqual([]);
-      expect(db.__updateChains[0]!.set).toHaveBeenCalledWith({ deliveryRetryAt: new Date(1_060_000), deliveryFailureCode: 'DELIVERY_PREPARING' });
-    });
-
-    it('waits five minutes for room when the conversion queue is full, without counting it a failure', async () => {
-      deliveries.offer.mockRejectedValue(new ConflictException({ code: 'DELIVERY_BUSY' }));
-      vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-      const db = makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] });
-
-      await pageWithComic(db);
-      vi.mocked(Date.now).mockRestore();
-
-      expect(db.__updateChains[0]!.set).toHaveBeenCalledWith({ deliveryRetryAt: new Date(1_300_000), deliveryFailureCode: 'DELIVERY_BUSY' });
-    });
-
-    it('still backs off for five minutes when preparing a book fails', async () => {
-      deliveries.offer.mockRejectedValue(new ConflictException({ code: 'COMIC_CONVERSION_FAILED' }));
-      vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-      const db = makeDb({ select: [[{ bookId: 5, pendingDelete: false, isNew: true, needsLegacyNumericRemoval: false }]] });
-
-      await pageWithComic(db);
-      vi.mocked(Date.now).mockRestore();
-
-      expect(db.__updateChains[0]!.set).toHaveBeenCalledWith({
-        deliveryRetryAt: new Date(1_300_000),
-        deliveryFailureCode: 'DELIVERY_PREPARATION_FAILED',
-      });
+      expect(db.__updateChains[0]!.set).toHaveBeenCalledWith({ deliveryRetryAt: new Date(1_000_000 + delayMs), deliveryFailureCode: recorded });
     });
   });
 

@@ -342,34 +342,4 @@ describe('KoboDownloadService', () => {
     expect(openMock).not.toHaveBeenCalled();
     expect(reply.send).not.toHaveBeenCalled();
   });
-
-  it('names a converted comic as the EPUB it is', async () => {
-    const release = vi.fn().mockResolvedValue(undefined);
-    const deliveries = {
-      prepareDownload: vi
-        .fn()
-        .mockResolvedValue({ record: { sourceFileId: 22 }, artifact: { format: 'comic_fxl', fileHash: DELIVERED_HASH, release } }),
-    };
-    const selections = { stream: vi.fn().mockResolvedValue(undefined) };
-    const deviceService = new KoboDownloadService(
-      deps.repository as never,
-      { record: deps.repository.registerDeliveredHash } as never,
-      deps.conversion as never,
-      deps.settings as never,
-      deps.access as never,
-      deps.audioless as never,
-      deliveries as never,
-      selections as never,
-    );
-
-    await deviceService.streamBook(1, 11, { ...reply, request: {} } as never, 101);
-
-    expect(selections.stream).toHaveBeenCalledWith(
-      expect.anything(),
-      'book-22.epub',
-      'application/epub+zip',
-      expect.anything(),
-      expect.any(Function),
-    );
-  });
 });

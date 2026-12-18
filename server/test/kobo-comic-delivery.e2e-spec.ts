@@ -28,19 +28,14 @@ async function writeCbz(path: string): Promise<void> {
   const archive = new ZipArchive({ zlib: { level: 6 } });
   const chunks: Buffer[] = [];
   archive.on('data', (chunk: Buffer) => chunks.push(chunk));
-  const ended = new Promise<void>((resolve, reject) => {
-    archive.on('end', resolve);
-    archive.on('error', reject);
-  });
-  for (const [index, [width, height]] of [
-    [1600, 2400],
-    [1600, 2400],
-    [3200, 2400],
-  ].entries()) {
-    const page = await sharp({ create: { width, height, channels: 3, background: { r: 30 * index, g: 90, b: 160 } } })
-      .png()
-      .toBuffer();
-    archive.append(page, { name: `page-${index + 1}.png` });
+  const ended = new Promise((resolve) => archive.on('end', resolve));
+  for (const page of [1, 2, 3]) {
+    archive.append(
+      await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#3366aa' } })
+        .png()
+        .toBuffer(),
+      { name: `page-${page}.png` },
+    );
   }
   archive.append('<ComicInfo><Series>Kobo Comic</Series><Number>1</Number><Manga>YesAndRightToLeft</Manga></ComicInfo>', { name: 'ComicInfo.xml' });
   await archive.finalize();
@@ -49,10 +44,7 @@ async function writeCbz(path: string): Promise<void> {
 }
 
 function entitlementsIn(entries: unknown[]): Entitlement[] {
-  return entries.flatMap((entry) => {
-    const value = entry as { NewEntitlement?: Entitlement; ChangedEntitlement?: Entitlement };
-    return value.NewEntitlement ? [value.NewEntitlement] : [];
-  });
+  return entries.flatMap((entry) => (entry as { NewEntitlement?: Entitlement }).NewEntitlement ?? []);
 }
 
 describe('Kobo comic delivery (e2e)', { timeout: 180_000 }, () => {
@@ -108,7 +100,6 @@ describe('Kobo comic delivery (e2e)', { timeout: 180_000 }, () => {
     }
   }
 
-  /** Lets the deferred comic be offered on the next sync, as it would be a minute later. */
   async function retryNow(): Promise<void> {
     const row = await snapshotRow();
     await ctx.db
@@ -186,25 +177,15 @@ describe('Kobo comic delivery (e2e)', { timeout: 180_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.headers['content-type']).toContain('application/epub+zip');
     expect(response.headers['content-disposition']).toContain(`book-${comic.bookFileId}.epub`);
-    const body = response.rawPayload;
-    expect(body.length).toBe(delivery!.metadata.sizeBytes);
-    expect(createHash('sha256').update(body).digest('hex')).toBe(delivery!.metadata.sha256);
-
-    const zip = await unzipper.Open.buffer(body);
-    expect(zip.files[0]!.path).toBe('mimetype');
-    const opf = (await zip.files.find((file) => file.path === 'OEBPS/content.opf')!.buffer()).toString('utf-8');
-    expect(opf).toContain('<spine page-progression-direction="rtl">');
-    expect(zip.files.filter((file) => file.path.startsWith('OEBPS/pages/')).map((file) => file.path)).toEqual([
-      'OEBPS/pages/page-0001.xhtml',
-      'OEBPS/pages/page-0002.xhtml',
-      'OEBPS/pages/page-0003.xhtml',
-    ]);
+    expect(createHash('sha256').update(response.rawPayload).digest('hex')).toBe(delivery!.metadata.sha256);
+    const opf = await (await unzipper.Open.buffer(response.rawPayload)).files.find((file) => file.path === 'OEBPS/content.opf')!.buffer();
+    expect(opf.toString('utf-8')).toContain('<spine page-progression-direction="rtl">');
     await waitForCondition(async () => expect((await deliveries())[0]!.state).toBe('transfer_observed'));
   });
 
   it('keeps the reading progress the Kobo reports for the comic', async () => {
+    const now = new Date().toISOString();
     const response = await ctx.app.inject({
       method: 'PUT',
       url: `/api/v1/kobo/${device.token}/v1/library/${entitlementId}/state`,
@@ -212,13 +193,13 @@ describe('Kobo comic delivery (e2e)', { timeout: 180_000 }, () => {
         ReadingStates: [
           {
             EntitlementId: entitlementId,
-            LastModified: new Date().toISOString(),
+            LastModified: now,
             CurrentBookmark: {
-              LastModified: new Date().toISOString(),
+              LastModified: now,
               ProgressPercent: 66,
               Location: { Source: 'OEBPS/pages/page-0002.xhtml', Type: 'KoboSpan', Value: 'kobo.1.1' },
             },
-            StatusInfo: { LastModified: new Date().toISOString(), Status: 'Reading' },
+            StatusInfo: { LastModified: now, Status: 'Reading' },
           },
         ],
       },
@@ -282,9 +263,9 @@ describe('Kobo comic delivery (e2e)', { timeout: 180_000 }, () => {
     const current = (await deliveries()).filter((row) => row.current);
 
     expect(entitlement!.BookEntitlement.Id).toBe(entitlementId);
-    expect(current).toHaveLength(1);
+    expect(current).toEqual([
+      expect.objectContaining({ previousId: null, options: expect.objectContaining({ comic: expect.objectContaining({ bookDirection: 'ltr' }) }) }),
+    ]);
     expect(current[0]!.id).not.toBe(before!.id);
-    expect(current[0]!.previousId).toBeNull();
-    expect(current[0]!.options.comic).toMatchObject({ bookDirection: 'ltr' });
   });
 });

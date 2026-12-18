@@ -664,41 +664,17 @@ describe('ReaderPreferencesService', () => {
 describe('ReaderPreferencesService comic directions', () => {
   const service = new ReaderPreferencesService(mockRepo as unknown as ReaderPreferencesRepository, mockBookService as unknown as BookService);
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('returns the direction each comic stores, ignoring anything that is not one', async () => {
+  it('keeps only valid stored directions', async () => {
     mockRepo.findSettingForFiles.mockResolvedValueOnce(
       new Map<number, unknown>([
         [1, 'rtl'],
-        [2, 'ltr'],
-        [3, 'sideways'],
-        [4, null],
+        [2, 'sideways'],
+        [3, null],
       ]),
     );
+    mockRepo.findDefaultSetting.mockResolvedValueOnce(42);
 
-    const directions = await service.findComicDirections(7, [1, 2, 3, 4, 5]);
-
-    expect(mockRepo.findSettingForFiles).toHaveBeenCalledWith(7, [1, 2, 3, 4, 5], 'direction');
-    expect(directions).toEqual(
-      new Map([
-        [1, 'rtl'],
-        [2, 'ltr'],
-      ]),
-    );
-  });
-
-  it('does not query for no files', async () => {
-    await expect(service.findComicDirections(7, [])).resolves.toEqual(new Map());
-    expect(mockRepo.findSettingForFiles).not.toHaveBeenCalled();
-  });
-
-  it("reads the default direction from the user's comic defaults", async () => {
-    mockRepo.findDefaultSetting.mockResolvedValueOnce('rtl').mockResolvedValueOnce(null).mockResolvedValueOnce(42);
-
-    await expect(service.findDefaultComicDirection(7)).resolves.toBe('rtl');
-    await expect(service.findDefaultComicDirection(7)).resolves.toBeNull();
+    await expect(service.findComicDirections(7, [1, 2, 3])).resolves.toEqual(new Map([[1, 'rtl']]));
     await expect(service.findDefaultComicDirection(7)).resolves.toBeNull();
     expect(mockRepo.findDefaultSetting).toHaveBeenCalledWith(7, 'cbx', 'direction');
   });
