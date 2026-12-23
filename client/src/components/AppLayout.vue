@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { SidebarProvider, SidebarInset } from '@/components/ui/sidebar'
 import AppSidebar from '@/components/AppSidebar.vue'
 import MobileShellBar from '@/components/MobileShellBar.vue'
+import NowPlayingSlot from '@/features/audio-player/components/NowPlayingSlot.vue'
 import DatabaseCollationWarning from '@/components/DatabaseCollationWarning.vue'
 import CommandPalette from '@/features/command-palette/components/CommandPalette.vue'
 import BookMetadataFetchWidget from '@/features/book-metadata-fetch/components/BookMetadataFetchWidget.vue'
@@ -47,6 +48,7 @@ const GRID_VIEW_NAMES = [
   'SmartScopesView',
   'CollectionsView',
   'StatisticsBooksView',
+  'DiscoverView',
 ]
 
 const viewKey = computed(() => {
@@ -83,6 +85,7 @@ const viewKey = computed(() => {
           </Transition>
         </router-view>
       </div>
+      <NowPlayingSlot />
     </SidebarInset>
     <BookMetadataFetchWidget :hide-book-card="route.name === 'settings-metadata-auto-fetch'" />
     <CommandPalette />

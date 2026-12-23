@@ -1,10 +1,10 @@
 {
-  "totalRoutes": 796,
+  "totalRoutes": 832,
   "byPermission": {
-    "(none)": 297,
-    "Permission.ManageMetadataConfig": 50,
+    "(none)": 309,
+    "Permission.ManageMetadataConfig": 52,
     "Permission.EmailSend": 34,
-    "Permission.LibraryEditMetadata": 71,
+    "Permission.LibraryEditMetadata": 74,
     "Permission.BookDockAccess": 19,
     "Permission.ManageAppSettings": 96,
     "Permission.ManageLibraries": 36,
@@ -31,7 +31,8 @@
     "Permission.LibraryGenerateReadAloud": 16,
     "Permission.LibraryMergeBooks": 15,
     "Permission.ApiKeys": 2,
-    "Permission.LibraryGenerateStoryGuide": 14
+    "Permission.LibraryGenerateStoryGuide": 14,
+    "Permission.DiscoverExternal": 19
   },
   "byLibraryAccess": {
     "'viewer'": 6,

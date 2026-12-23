@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
+  boolean,
   check,
   date,
   index,
@@ -19,6 +20,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import type {
   AnnotationOrigin,
+  AudiobookClientKind,
   CawpileVariant,
   ReadStatus,
   ReadStatusSource,
@@ -111,6 +113,9 @@ export const readingAttempts = pgTable(
     // Null once the book is deleted: a finished read outlives it, described by the snapshot below.
     bookId: integer('book_id').references(() => books.id, { onDelete: 'set null' }),
     startedOn: date('started_on', { mode: 'string' }),
+    // Whether the start was taken from reading activity. Such a start follows its sessions when the
+    // reader changes them; one a person or another service gave never moves.
+    startInferred: boolean('start_inferred').notNull().default(false),
     endedOn: date('ended_on', { mode: 'string' }),
     outcome: varchar('outcome', { length: 20 }).$type<ReadingAttemptOutcome>(),
     origin: varchar('origin', { length: 20 }).$type<ReadingAttemptOrigin>().notNull(),
@@ -256,6 +261,9 @@ export const bookJournalEntries = pgTable(
     index('book_journal_entries_user_book_created_active_idx')
       .on(t.userId, t.bookId, t.createdAt)
       .where(sql`${t.deletedAt} is null`),
+    index('book_journal_entries_user_created_active_idx')
+      .on(t.userId, t.createdAt)
+      .where(sql`${t.deletedAt} is null`),
     index('book_journal_entries_book_id_idx').on(t.bookId),
     check('book_journal_entries_body_length_chk', sql`char_length(${t.body}) between 1 and 10000`),
     check('book_journal_entries_quote_length_chk', sql`${t.quote} is null or char_length(${t.quote}) <= 5000`),
@@ -379,6 +387,12 @@ export const readingSessions = pgTable(
     endProgress: real('end_progress'),
     // Counter-derived sync estimates only: the previous counter push, where the interval the estimate stands for begins.
     syncIntervalStartedAt: timestamp('sync_interval_started_at', { withTimezone: true }),
+    // Set once the reader changes the session. No later sync or import may touch the row then, and the
+    // three below keep what was first recorded, which device totals are still compared with.
+    editedAt: timestamp('edited_at', { withTimezone: true }),
+    originalStartedAt: timestamp('original_started_at', { withTimezone: true }),
+    originalEndedAt: timestamp('original_ended_at', { withTimezone: true }),
+    originalDurationSeconds: integer('original_duration_seconds'),
   },
   (t) => [
     uniqueIndex('rs_user_session_id_uidx').on(t.userId, t.sessionId),
@@ -393,11 +407,49 @@ export const readingSessions = pgTable(
     check('reading_sessions_duration_seconds_nonnegative_chk', sql`${t.durationSeconds} >= 0`),
     check('reading_sessions_end_progress_range_chk', sql`${t.endProgress} is null or (${t.endProgress} >= 0 and ${t.endProgress} <= 100)`),
     check('reading_sessions_ended_after_started_chk', sql`${t.endedAt} >= ${t.startedAt}`),
+    check(
+      'reading_sessions_edited_keeps_original_chk',
+      sql`${t.editedAt} is null or (${t.originalStartedAt} is not null and ${t.originalEndedAt} is not null and ${t.originalDurationSeconds} is not null)`,
+    ),
   ],
 );
 
 export type ReadingSession = typeof readingSessions.$inferSelect;
 export type NewReadingSession = typeof readingSessions.$inferInsert;
+
+/**
+ * Sessions a reader deleted that something could send again: an app retrying an upload, a Kobo or
+ * KOReader repeating its history, an import run twice. Each keeps the session as it was first
+ * recorded, so the same id is refused and a device total does not bring the time back.
+ *
+ * Kept by book and not by file: a deleted file can come back, and its history with it.
+ */
+export const readingSessionDeletions = pgTable(
+  'reading_session_deletions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: integer('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    sessionId: varchar('session_id', { length: 64 }).notNull(),
+    source: varchar('source', { length: 10 }).$type<ReadingSessionSource>(),
+    sourceDeviceKey: varchar('source_device_key', { length: 128 }),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }).notNull(),
+    durationSeconds: integer('duration_seconds').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('rsd_user_session_id_uidx').on(t.userId, t.sessionId),
+    index('rsd_user_book_started_at_idx').on(t.userId, t.bookId, t.startedAt),
+    index('rsd_book_id_idx').on(t.bookId),
+  ],
+);
+
+export type ReadingSessionDeletion = typeof readingSessionDeletions.$inferSelect;
 
 export const readingSessionSyncCursors = pgTable(
   'reading_session_sync_cursors',
@@ -476,6 +528,8 @@ export const audiobookProgress = pgTable(
     capturedAt: timestamp('captured_at', { withTimezone: true }).notNull().defaultNow(),
     operationId: uuid('operation_id'),
     manifestRevision: varchar('manifest_revision', { length: 64 }),
+    /** What kind of client saved the position, read from its User-Agent. Null when not known. */
+    clientKind: text('client_kind').$type<AudiobookClientKind>(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -494,6 +548,28 @@ export const audiobookProgress = pgTable(
 
 export type AudiobookProgress = typeof audiobookProgress.$inferSelect;
 export type NewAudiobookProgress = typeof audiobookProgress.$inferInsert;
+
+/** Each account's Up Next: the audiobooks waiting to be played, in play order. */
+export const audiobookUpNextItems = pgTable(
+  'audiobook_up_next_items',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: integer('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.bookId] }),
+    index('audiobook_up_next_items_user_position_idx').on(t.userId, t.position),
+    index('audiobook_up_next_items_book_id_idx').on(t.bookId),
+  ],
+);
+
+export type AudiobookUpNextItemRow = typeof audiobookUpNextItems.$inferSelect;
 
 // Manifest revisions a client may still hold, keyed to the track layout they describe. A playback
 // write naming an older revision is accepted when its positions key matches today's, because the
@@ -698,6 +774,27 @@ export const annotationPositions = pgTable(
 
 export type AnnotationPosition = typeof annotationPositions.$inferSelect;
 export type NewAnnotationPosition = typeof annotationPositions.$inferInsert;
+
+export const annotationXpointerFailures = pgTable(
+  'annotation_xpointer_failures',
+  {
+    annotationId: integer('annotation_id')
+      .notNull()
+      .references(() => annotations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookFileId: integer('book_file_id')
+      .notNull()
+      .references(() => bookFiles.id, { onDelete: 'cascade' }),
+    annotationVersion: integer('annotation_version').notNull(),
+    converterVersion: integer('converter_version').notNull(),
+    retryAfter: timestamptz('retry_after').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.annotationId, t.bookFileId] }), index('annotation_xpointer_failures_file_idx').on(t.bookFileId)],
+);
+
+export type NewAnnotationXpointerFailure = typeof annotationXpointerFailures.$inferInsert;
 
 export interface AnnotationDeviceContent {
   note: string | null;

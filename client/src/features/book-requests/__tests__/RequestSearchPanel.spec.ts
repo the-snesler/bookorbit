@@ -1,7 +1,9 @@
 import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { toast } from 'vue-sonner'
 import { MetadataProviderKey, Permission } from '@bookorbit/types'
 import type {
+  BookRequestLibrarySetup,
   BookRequestMediaKind,
   BookRequestMetadataSource,
   MetadataCandidate,
@@ -31,12 +33,23 @@ const state = vi.hoisted(
       push: vi.fn<() => Promise<void>>(),
       routeQuery: {} as Record<string, string>,
       toastError: vi.fn<(message: string) => void>(),
+      setups: [] as BookRequestLibrarySetup[],
     }) as {
+      setups: BookRequestLibrarySetup[]
       hasPermission: ReturnType<typeof vi.fn>
       defaultFor: ReturnType<typeof vi.fn>
       mediaKind: Ref<BookRequestMediaKind>
       pairMode: Ref<boolean>
-      libraries: Ref<{ id: number; name: string; folders: { id: number; path: string }[]; readOnly?: boolean; organizationMode?: string }[]>
+      libraries: Ref<
+        {
+          id: number
+          name: string
+          folders: { id: number; path: string }[]
+          readOnly?: boolean
+          organizationMode?: string
+          allowedFormats?: string[]
+        }[]
+      >
       hasSearched: Ref<boolean>
       providers: Ref<MetadataProviderInfo[]>
       groups: Ref<CandidateGroup[]>
@@ -157,6 +170,12 @@ vi.mock('../composables/useRequestDestinationDefault', async (importOriginal) =>
       setDefault: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
       resolveLanguage: () => null,
     }),
+    useRequestLibrarySetups: () => ({
+      isSaving: ref(false),
+      setupFor: (libraryId: number | null) => state.setups.find((setup) => setup.libraryId === libraryId) ?? null,
+      saveSetup: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
+      forgetSetup: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
+    }),
   }
 })
 
@@ -181,9 +200,84 @@ beforeEach(() => {
   state.providers.value = []
   state.groups.value = []
   state.routeQuery = {}
+  state.setups = []
+  state.pairMode.value = false
+})
+
+describe('RequestSearchPanel library setups', () => {
+  const LIBRARIES = [
+    { id: 4, name: 'Cookbooks', folders: [{ id: 40, path: '/cook' }] },
+    { id: 5, name: 'Audiobooks', folders: [{ id: 50, path: '/audio' }] },
+    { id: 6, name: 'Reference', folders: [{ id: 60, path: '/ref' }], allowedFormats: ['epub'] },
+  ]
+  const chosen = (wrapper: Awaited<ReturnType<typeof render>>) =>
+    ['E-book', 'Audiobook', 'Both'].find((text) =>
+      wrapper.findAll('button').some((button) => button.text() === text && button.attributes('aria-pressed') === 'true'),
+    )
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    state.mediaKind.value = 'ebook'
+    state.hasSearched.value = false
+    state.hasPermission.mockReturnValue(false)
+    state.defaultFor.mockReturnValue(NO_DEFAULT)
+    state.libraries.value = LIBRARIES
+    window.history.replaceState({}, '')
+  })
+
+  it('opens on the setup of the only library, and of the instance default', async () => {
+    state.setups = [{ libraryId: 5, media: 'both' }]
+    state.libraries.value = [LIBRARIES[1]!]
+    expect(chosen(await render())).toBe('Both')
+
+    state.libraries.value = LIBRARIES
+    state.defaultFor.mockReturnValue({ libraryId: 5, libraryName: 'Audiobooks', folderId: null })
+    const wrapper = await render()
+    expect(chosen(wrapper)).toBe('Both')
+    expect((wrapper.get('#request-library').element as HTMLSelectElement).value).toBe('5')
+  })
+
+  it('brings the format with the library and searches again only when it changed', async () => {
+    state.setups = [{ libraryId: 5, media: 'audiobook' }]
+    const wrapper = await render()
+    state.hasSearched.value = true
+    await wrapper.get('#request-title').setValue('The Pirate Queen')
+    await wrapper.get('#request-library').setValue('5')
+    expect(chosen(wrapper)).toBe('Audiobook')
+    expect(state.search).toHaveBeenCalledTimes(1)
+    await wrapper.get('#request-library').setValue('4')
+    expect(chosen(wrapper)).toBe('Audiobook')
+    expect(state.search).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Remember for Cookbooks')
+  })
+
+  it('turns off the formats the chosen library keeps out', async () => {
+    const wrapper = await render()
+    await wrapper.get('#request-library').setValue('6')
+    const audiobook = wrapper.findAll('button').find((button) => button.text() === 'Audiobook')!
+    expect(audiobook.attributes('disabled')).toBeDefined()
+    expect(audiobook.attributes('title')).toBe('Reference does not take this format')
+  })
+
+  it('keeps the format Discover was asking for', async () => {
+    window.history.replaceState({ discoverRequest: { userId: 7, title: 'The Valley', author: 'Robin Lake', choice: 'pair' } }, '')
+    expect(chosen(await render())).toBe('Both')
+  })
 })
 
 describe('RequestSearchPanel provider sources', () => {
+  it('consumes an editable discovery prefill once without searching or submitting', async () => {
+    window.history.replaceState({ discoverRequest: { userId: 7, title: 'The Valley', author: 'Robin Lake' } }, '')
+    const wrapper = await render()
+    expect((wrapper.get('#request-title').element as HTMLInputElement).value).toBe('The Valley')
+    expect((wrapper.get('#request-author').element as HTMLInputElement).value).toBe('Robin Lake')
+    await wrapper.get('#request-title').setValue('Edited title')
+    expect(state.search).not.toHaveBeenCalled()
+    expect(state.submit).not.toHaveBeenCalled()
+    expect(window.history.state.discoverRequest).toBeNull()
+    wrapper.unmount()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     state.mediaKind.value = 'ebook'
@@ -1291,6 +1385,55 @@ describe('RequestSearchPanel pair mode', () => {
       { id: 1, name: 'Books', folders: [{ id: 11, path: '/books' }], organizationMode: 'book_per_folder' },
       { id: 2, name: 'Audiobooks', folders: [{ id: 21, path: '/audiobooks' }], organizationMode: 'book_per_folder' },
     ]
+  })
+
+  it('offers a narrator only where an audiobook is asked for, and sends the one picked from the results', async () => {
+    state.groups.value = [{ ...group(null), candidates: [{ ...dune, narrators: ['Simon Vance'] }] }]
+    state.submit.mockResolvedValue({ request: { id: 5, mediaKind: 'audiobook', status: 'pending', userId: 7, narrator: null }, subscribed: false })
+    const wrapper = await render()
+    expect(wrapper.find('[data-testid="request-narrator"]').exists()).toBe(false)
+
+    await button(wrapper, 'Audiobook')!.trigger('click')
+    await button(wrapper, 'Simon Vance')!.trigger('click')
+    const field = wrapper.get<HTMLInputElement>('[data-testid="request-narrator"]')
+    expect(field.element.value).toBe('Simon Vance')
+    expect(button(wrapper, 'Simon Vance')!.attributes('aria-pressed')).toBe('true')
+
+    await button(wrapper, 'Request')!.trigger('click')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(state.submit).toHaveBeenCalledWith(dune, expect.objectContaining({ narrator: 'Simon Vance' }))
+    // The next book has its own readers.
+    expect(field.element.value).toBe('')
+  })
+
+  it('says whose recording is on its way when the book was already requested with another narrator', async () => {
+    state.groups.value = [group(null)]
+    state.submit.mockResolvedValue({
+      request: { id: 5, mediaKind: 'audiobook', status: 'approved', userId: 9, narrator: 'Scott Brick' },
+      subscribed: true,
+    })
+    const wrapper = await render()
+    await button(wrapper, 'Audiobook')!.trigger('click')
+    await wrapper.get('[data-testid="request-narrator"]').setValue('Simon Vance')
+
+    await button(wrapper, 'Request')!.trigger('click')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(toast.success).toHaveBeenCalledWith('Added you to the existing audiobook request, which asks for Scott Brick')
+  })
+
+  it('keeps the narrator out of an ebook request', async () => {
+    state.groups.value = [group(null)]
+    state.submit.mockResolvedValue(null)
+    const wrapper = await render()
+    await button(wrapper, 'Audiobook')!.trigger('click')
+    await wrapper.get('[data-testid="request-narrator"]').setValue('Simon Vance')
+    await button(wrapper, 'E-book')!.trigger('click')
+
+    await button(wrapper, 'Request')!.trigger('click')
+
+    expect(state.submit).toHaveBeenCalledWith(dune, expect.objectContaining({ narrator: null }))
   })
 
   it('offers Both beside the two media it combines, and searches both media at once', async () => {

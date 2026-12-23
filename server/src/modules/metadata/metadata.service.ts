@@ -22,6 +22,8 @@ import * as schema from '../../db/schema';
 import { mapWithConcurrency } from '../../common/utils/batch.utils';
 import { isFileDerivedChapterSource, preferredAudioVersion } from '../../common/utils/audiobook-chapters.utils';
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
+import { ResponseTooLargeError, readBoundedBytes } from '../../common/utils/bounded-response';
+import { isRefusedDestination, safeFetchFollowingRedirects } from '../../common/utils/safe-fetch';
 import { inNameOrder } from '../../common/utils/insert-lock-order.utils';
 import { isKnownPlaceholderCover } from '../../common/utils/placeholder-cover.utils';
 import {
@@ -36,6 +38,7 @@ import { SeriesIdentityService } from '../../common/services/series-identity.ser
 import { SeriesExpectedCountService } from '../../common/services/series-expected-count.service';
 import { SeriesMembershipService } from '../../common/services/series-membership.service';
 import { refreshPrimaryAuthorSortNamesForAuthors, refreshPrimaryAuthorSortNamesForBooks } from '../../db/book-author-sort-key';
+import { applyEmbeddedSortTitles, captureSortInputs, refreshSortTitlesForBooks, touchesSortInputs } from '../../db/book-sort-title';
 import { AudiobookChaptersService } from '../audiobook-chapters/audiobook-chapters.service';
 import { BookEmbedderService } from '../embedding/book-embedder.service';
 import { BookMetadataLockService } from '../book-metadata-lock/book-metadata-lock.service';
@@ -74,6 +77,7 @@ const MAX_PUBLISHED_YEAR = 2200;
 const MAX_COVER_DOWNLOADS = 3;
 const MAX_COVER_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 const COVER_DOWNLOAD_TIMEOUT_MS = 15_000;
+const MAX_COVER_REDIRECTS = 5;
 const AUDIO_DURATION_PROBE_CONCURRENCY = 4;
 
 /** A fetched cover and how the provider's stated shape fits the slot it is meant for. */
@@ -376,7 +380,9 @@ export class MetadataService {
       }
       const patch =
         (await this.seriesIdentity?.resolveMetadataPatch(withIssueDetails(scalarFields), this.db, { kind, bookIds: [bookId] })) ?? scalarFields;
+      const sortInputsBefore = touchesSortInputs(patch) ? await captureSortInputs(this.db, [bookId]) : undefined;
       await this.db.update(bookMetadata).set(patch).where(eq(bookMetadata.bookId, bookId));
+      if (sortInputsBefore) await refreshSortTitlesForBooks(this.db, [bookId], sortInputsBefore);
       if (scalarFields.seriesName !== undefined || scalarFields.seriesIndex !== undefined)
         await this.seriesMemberships?.syncPrimaryFromMetadata(bookId, this.db, kind);
       else if (touchesPublishedDate(scalarFields)) await this.seriesMemberships?.syncOrderDates([bookId]);
@@ -437,7 +443,9 @@ export class MetadataService {
     if (!changed && !becomesIssue) return 'unchanged';
 
     const patch = (await this.seriesIdentity?.resolveMetadataPatch({ ...next, updatedAt: new Date() }, this.db, { kind: 'periodical' })) ?? next;
+    const sortInputsBefore = touchesSortInputs(patch) ? await captureSortInputs(this.db, [bookId]) : undefined;
     await this.db.update(bookMetadata).set(patch).where(eq(bookMetadata.bookId, bookId));
+    if (sortInputsBefore) await refreshSortTitlesForBooks(this.db, [bookId], sortInputsBefore);
     if (next.seriesName !== undefined) await this.seriesMemberships?.syncPrimaryFromMetadata(bookId, this.db, 'periodical');
     else await this.seriesMemberships?.syncOrderDates([bookId]);
     await this.issueNaming?.noteStored(bookId, issue);
@@ -664,32 +672,28 @@ export class MetadataService {
   }
 
   private async fetchCoverBytes(url: string): Promise<Buffer | null> {
-    let parsed: URL;
+    let res: Response;
     try {
-      parsed = new URL(url);
-    } catch {
+      res = await safeFetchFollowingRedirects(url, { signal: AbortSignal.timeout(COVER_DOWNLOAD_TIMEOUT_MS) }, { maxRedirects: MAX_COVER_REDIRECTS });
+    } catch (error) {
+      // A cover URL comes from a provider's answer or a person's input, so one that is refused (a
+      // private address, a bad scheme, a redirect loop) skips that choice rather than the whole download.
+      if (!isRefusedDestination(error)) throw error;
+      this.logger.warn(`[metadata.cover_download] [fail] errorClass=${error.name} error="${sanitizeLogValue(error.message)}" - cover URL refused`);
       return null;
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    const res = await fetch(parsed, { signal: AbortSignal.timeout(COVER_DOWNLOAD_TIMEOUT_MS) });
-    if (!res.ok || !res.body) return null;
-    const declared = Number(res.headers.get('content-length'));
-    if (Number.isFinite(declared) && declared > MAX_COVER_DOWNLOAD_BYTES) return null;
-
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_COVER_DOWNLOAD_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
+    if (!res.ok || !res.body) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
     }
-    return total > 0 ? Buffer.concat(chunks) : null;
+
+    try {
+      const bytes = await readBoundedBytes(res, MAX_COVER_DOWNLOAD_BYTES);
+      return bytes.length > 0 ? bytes : null;
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError) return null;
+      throw error;
+    }
   }
 
   private async measureCoverFit(bytes: Buffer, medium: CoverMedium): Promise<'fits' | 'wrong_shape' | 'unusable'> {
@@ -1373,13 +1377,16 @@ export class MetadataService {
         Object.prototype.hasOwnProperty.call(scalarFields, 'seriesName') || Object.prototype.hasOwnProperty.call(scalarFields, 'seriesIndex');
       scalarFields.updatedAt = new Date();
       const patch = (await this.seriesIdentity?.resolveMetadataPatch(withIssueDetails(scalarFields), this.db, { bookIds: [bookId] })) ?? scalarFields;
+      const sortInputsBefore = touchesSortInputs(patch) ? await captureSortInputs(this.db, [bookId]) : undefined;
       await this.db.update(bookMetadata).set(patch).where(eq(bookMetadata.bookId, bookId));
+      if (sortInputsBefore) await refreshSortTitlesForBooks(this.db, [bookId], sortInputsBefore);
       if (shouldSyncSeries) {
         await this.seriesMemberships?.syncPrimaryFromMetadata(bookId);
       } else if (touchesPublishedDate(scalarFields)) {
         await this.seriesMemberships?.syncOrderDates([bookId]);
       }
     }
+    await applyEmbeddedSortTitles(this.db, [{ bookId, sortTitle: data.sortTitle, displayTitle: data.title }]);
 
     await this.replaceBookRelations(bookId, {
       authors: filtered.authors !== undefined ? data.authors : undefined,
@@ -1512,13 +1519,16 @@ export class MetadataService {
       const kind = data.issue ? ('periodical' as const) : undefined;
       const patch =
         (await this.seriesIdentity?.resolveMetadataPatch(withIssueDetails(scalarFields), this.db, { kind, bookIds: [bookId] })) ?? scalarFields;
+      const sortInputsBefore = touchesSortInputs(patch) ? await captureSortInputs(this.db, [bookId]) : undefined;
       await this.db.update(bookMetadata).set(patch).where(eq(bookMetadata.bookId, bookId));
+      if (sortInputsBefore) await refreshSortTitlesForBooks(this.db, [bookId], sortInputsBefore);
       if (shouldSyncSeries) {
         await this.seriesMemberships?.syncPrimaryFromMetadata(bookId, this.db, filtered.seriesName === undefined ? undefined : kind);
       } else if (touchesPublishedDate(scalarFields)) {
         await this.seriesMemberships?.syncOrderDates([bookId]);
       }
     }
+    await applyEmbeddedSortTitles(this.db, [{ bookId, sortTitle: data.sortTitle, displayTitle: data.title }]);
 
     await this.replaceBookRelations(bookId, {
       authors: filtered.authors !== undefined ? data.authors : undefined,

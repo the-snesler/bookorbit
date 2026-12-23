@@ -328,6 +328,11 @@ assertEqual(err, nil, "an all-invalid batch is not reported as a network error")
 assertEqual(request_count, requests_before_empty_match, "an empty sanitized batch is not sent to the server")
 
 local wrapped = true
+local wifi_holds = 0
+package.loaded["bookorbit_wifi_session"].hold = function()
+    wifi_holds = wifi_holds + 1
+    return function() wifi_holds = wifi_holds - 1 end
+end
 local subprocess_calls = 0
 local subprocess_result_mode = "normal"
 package.loaded["ui/trapper"] = {
@@ -338,6 +343,7 @@ package.loaded["ui/trapper"] = {
         assertEqual(type(trap_widget), "table", "background request uses a detached trap widget")
         assertEqual(task_returns_simple_string, true, "background request uses a string result envelope")
         subprocess_calls = subprocess_calls + 1
+        assertEqual(wifi_holds, 1, "Wi-Fi is held during a background request")
         in_subprocess = true
         local result = task()
         in_subprocess = false
@@ -364,6 +370,7 @@ assertEqual(body.ok, true, "background request returns decoded body")
 assertEqual(err, nil, "background request preserves success result")
 assertEqual(subprocess_calls, 1, "wrapped background request uses subprocess")
 assertEqual(request_ran_in_subprocess, true, "HTTP request runs inside subprocess task")
+assertEqual(wifi_holds, 0, "Wi-Fi is released after a background request")
 
 local background_identity_client = BookOrbitApi.new{
     server_url = "https://bookorbit.example.com/api/v1",
@@ -528,6 +535,25 @@ mock_http.PROXY = nil
 mock_settings.http_proxy_enabled = false
 assertEqual(http_client:getProxy(), nil,
     "G_reader_settings proxy is ignored when disabled")
+
+-- The moment of a change made by hand goes only to a server that takes it.
+local function sentState(capabilities, version_error)
+    require("bookorbit_capabilities").reset()
+    local client, versions = BookOrbitApi:new{ server_url = "http://books.example.com", username = "reader" }, 0
+    function client:getPluginVersion()
+        versions = versions + 1
+        if version_error then return nil, version_error end
+        return { capabilities = capabilities }
+    end
+    function client:withDevice(body) return body end
+    function client:request(_, _, body) return body.books end
+    local sent = client:uploadBookStates({ { hash = "a", status = "complete", statusEditedAt = 5 }, { hash = "b", ratingCleared = true, ratingEditedAt = 6 }, { hash = "c", rating = 2 } })
+    client:uploadBookStates({ { hash = "c", rating = 2 } })
+    return sent[1].status .. tostring(sent[1].statusEditedAt) .. tostring(sent[2].ratingCleared) .. tostring(sent[2].ratingEditedAt) .. "/" .. versions
+end
+assertEqual(sentState({ "bookStateEditTimes" }), "complete5true6/1", "a server that orders changes by it gets the moment")
+assertEqual(sentState({}), "completeniltruenil/1", "an older one gets the change without")
+assertEqual(sentState(nil, "timeout"), "completeniltruenil/1", "and so does one that did not say")
 
 G_reader_settings = nil
 

@@ -7,9 +7,10 @@ import { AuditAction, AuditResource, NotificationType, Permission, type AiJobSub
 import type { RequestUser } from '../src/common/types/request-user';
 import * as schema from '../src/db/schema';
 import { AiJobEventRepository } from '../src/modules/ai-jobs/ai-job-event.repository';
-import { AI_JOBS_MAX_ATTEMPTS } from '../src/modules/ai-jobs/ai-jobs.constants';
+import { AI_JOBS_MAX_ATTEMPTS, AI_JOBS_PROVIDER_DOWN_GIVE_UP_RUNS, AI_JOBS_STATE_CHECK_MS } from '../src/modules/ai-jobs/ai-jobs.constants';
 import { AiError, type AiRequest } from '../src/modules/ai-jobs/ai-jobs.ports';
 import { defaultAnswer, hangUntilAborted } from '../src/modules/ai-jobs/testing/fake-ai-feature';
+import { hoursAround } from '../src/modules/ai-jobs/testing/allowed-hours';
 import { openAiJobsDb, type AiJobsDb } from './e2e/ai-jobs/ai-jobs-db';
 import { createAiJobsEngine, eventually, type AiJobsEngine } from './e2e/ai-jobs/ai-jobs-engine';
 
@@ -205,6 +206,54 @@ describe('AI jobs (e2e)', { timeout: 120_000 }, () => {
       expect((await engine.job(job.id)).status).toBe('completed');
       const [artifact] = await db.select().from(schema.aiArtifacts).where(eq(schema.aiArtifacts.subjectKey, job.subjectKey));
       expect(artifact!.jobId).toBe(job.id);
+    });
+
+    it('stops at the end of the allowed hours, keeps its place, and finishes in the next ones', async () => {
+      const { job } = await queue(3);
+      const later = (await queue(1)).job;
+      await db
+        .update(schema.aiJobs)
+        .set({ attempts: AI_JOBS_MAX_ATTEMPTS - 1 })
+        .where(eq(schema.aiJobs.id, job.id));
+      const worker = engine.worker();
+
+      engine.portsState.settings.allowedHours = hoursAround(60, 120);
+      await worker.tick();
+      expect((await engine.job(job.id)).status).toBe('queued');
+      expect(engine.client.calls).toHaveLength(0);
+
+      // The hours end while the first step's requests are out.
+      engine.portsState.settings.allowedHours = null;
+      worker.wake();
+      engine.client.handler = async (request) => {
+        engine.portsState.settings.allowedHours = hoursAround(60, 120);
+        await new Promise((resolve) => setTimeout(resolve, AI_JOBS_STATE_CHECK_MS));
+        return defaultAnswer(request);
+      };
+      await worker.tick();
+      await worker.idle();
+      const held = await engine.job(job.id);
+      expect(held).toMatchObject({ status: 'queued', reason: null, attempts: 0, leaseOwner: null, leaseUntil: null, phase: 'summary' });
+      expect(held.nextAttemptAt).toEqual(job.nextAttemptAt);
+      expect(await engine.jobs.queuePositions([job.id, later.id])).toEqual(
+        new Map([
+          [job.id, 1],
+          [later.id, 2],
+        ]),
+      );
+      expect((await engine.events(job.id)).map((event) => event.code)).toContain('outside_hours');
+      expect(engine.sent).toHaveLength(0);
+      expect(engine.portsState.reserved.has(job.id)).toBe(true);
+
+      engine.portsState.settings.allowedHours = null;
+      engine.client.handler = (request) => defaultAnswer(request);
+      worker.wake();
+      await eventually(async () => {
+        await worker.tick();
+        expect((await engine.job(job.id)).status).toBe('completed');
+      });
+      expect(engine.runsOf(job.id, 'names')).toHaveLength(3);
+      expect(engine.runsOf(job.id, 'text')).toHaveLength(1);
     });
 
     it('fails a job that keeps losing its lease, and tells the requester once', async () => {
@@ -720,6 +769,36 @@ describe('AI jobs (e2e)', { timeout: 120_000 }, () => {
       edge('paused', 'failed');
       expect(engine.sent.filter((notice) => notice.meta?.jobId === target.job.id)).toHaveLength(1);
       expect(engine.portsState.released).toContain(target.job.id);
+    });
+
+    it('fails a job whose own requests keep failing while its connection test passes, tells the requester once, and Try again counts afresh', async () => {
+      const target = await queued();
+      engine.client.handler = () => Promise.reject(new AiError('provider-down', 'The provider did not answer in time'));
+      for (let run = 1; run < AI_JOBS_PROVIDER_DOWN_GIVE_UP_RUNS; run++) {
+        expect(await engine.runUntil(target.job.id, ['paused'])).toMatchObject({ status: 'paused', reason: 'provider-down', stalledRuns: run });
+        await engine.lifecycle.resumePaused();
+        expect(await engine.job(target.job.id)).toMatchObject({ status: 'queued', stalledRuns: run });
+      }
+      expect(await engine.runUntil(target.job.id, ['failed'])).toMatchObject({ status: 'failed', reason: 'provider-down' });
+      expect(engine.sent.filter((notice) => notice.meta?.jobId === target.job.id)).toHaveLength(1);
+      expect(engine.portsState.released).toContain(target.job.id);
+      expect(await act('retry', target)).toMatchObject({ kind: 'resumed', job: { status: 'queued', stalledRuns: 0 } });
+    });
+
+    it("starts a job's stalled-run count over when a unit finishes or a person resumes it", async () => {
+      const target = await queued(6);
+      engine.client.handler = () => Promise.reject(new AiError('provider-down', 'The provider did not answer in time'));
+      expect(await engine.runUntil(target.job.id, ['paused'])).toMatchObject({ stalledRuns: 1 });
+
+      const manager = await engine.user();
+      expect(await act('retry', { book: target.book, actor: manager })).toMatchObject({ kind: 'resumed', job: { stalledRuns: 0 } });
+      expect(await engine.runUntil(target.job.id, ['paused'])).toMatchObject({ stalledRuns: 1 });
+
+      let calls = 0;
+      engine.client.handler = (request) =>
+        ++calls > 2 ? Promise.reject(new AiError('provider-down', 'The provider did not answer in time')) : defaultAnswer(request);
+      await engine.lifecycle.resumePaused();
+      expect(await engine.runUntil(target.job.id, ['paused'])).toMatchObject({ reason: 'provider-down', stalledRuns: 0 });
     });
 
     it('cancels a queued job: it leaves status and never runs', async () => {

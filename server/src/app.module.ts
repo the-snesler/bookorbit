@@ -60,6 +60,7 @@ import { MetadataHttpProviderModule } from './modules/metadata-http-provider/met
 import { MetadataModule } from './modules/metadata/metadata.module';
 import { NarratorModule } from './modules/narrator/narrator.module';
 import { ReaderPreferencesModule } from './modules/reader-preferences/reader-preferences.module';
+import { DiscoverModule } from './modules/discover/discover.module';
 import { RecommendationModule } from './modules/recommendation/recommendation.module';
 import { UserPreferencesModule } from './modules/user-preferences/user-preferences.module';
 import { ScannerModule } from './modules/scanner/scanner.module';
@@ -77,6 +78,7 @@ import { MetadataScoreModule } from './modules/metadata-score/metadata-score.mod
 import { StatisticsModule } from './modules/statistics/statistics.module';
 import { UserStatisticsModule } from './modules/user-statistics/user-statistics.module';
 import { ReadingHistoryModule } from './modules/reading-history/reading-history.module';
+import { ReadingTimelineModule } from './modules/reading-timeline/reading-timeline.module';
 import { ReadingSessionModule } from './modules/reading-session/reading-session.module';
 import { ReadingStateModule } from './modules/reading-state/reading-state.module';
 import { UserBookStatusModule } from './modules/user-book-status/user-book-status.module';
@@ -195,6 +197,7 @@ import { BulkRunsModule } from './modules/bulk-runs/bulk-runs.module';
     CustomMetadataModule,
     CustomIconModule,
     RecommendationModule,
+    DiscoverModule,
     KoboModule,
     OpdsModule,
     BookmarkModule,
@@ -215,6 +218,7 @@ import { BulkRunsModule } from './modules/bulk-runs/bulk-runs.module';
     StatisticsModule,
     UserStatisticsModule,
     ReadingHistoryModule,
+    ReadingTimelineModule,
     ReadingSessionModule,
     ReadingStateModule,
     UserBookStatusModule,

@@ -1,8 +1,9 @@
 import { useI18n } from 'vue-i18n'
 
-import type { ScrollerConfig, ScrollerType } from '@bookorbit/types'
+import type { ScrollerConfig, DashboardShelfType, ScrollerType } from '@bookorbit/types'
 import type { MessageSchema } from '@/i18n'
 import type { BoardItem } from '../lib/board-order'
+import { isListShelfType, shelfListId } from '../lib/list-shelf'
 import type { DashboardWidgetType } from '../lib/widget-lineup'
 
 type WidgetNameKey = keyof MessageSchema['dashboard']['settings']['widgetNames'] & keyof MessageSchema['dashboard']['settings']['widgetDescriptions']
@@ -33,6 +34,7 @@ const SHELF_NAME_KEYS: Record<ScrollerType, ShelfNameKey> = {
   'up-next-in-series': 'upNextInSeries',
   random: 'random',
   'smart-scope': 'smartScope',
+  collection: 'collection',
 }
 
 /** What brings a card onto the page that has nothing to show yet. */
@@ -61,21 +63,23 @@ export function useDashboardLabels() {
     return t(`dashboard.arrange.waiting.${WIDGET_WAIT_KEYS[type] ?? 'other'}`)
   }
 
-  function shelfTypeName(type: ScrollerType): string {
+  function shelfTypeName(type: DashboardShelfType): string {
+    if (type === 'discovery') return t('discover.title')
     return t(`dashboard.settings.shelfNames.${SHELF_NAME_KEYS[type]}`)
   }
 
-  function shelfDescription(type: ScrollerType): string {
+  function shelfDescription(type: DashboardShelfType): string {
+    if (type === 'discovery') return t('discover.dashboard')
     return t(`dashboard.settings.shelfDescriptions.${SHELF_NAME_KEYS[type]}`)
   }
 
-  // A Smart Scope shelf is titled with the user's own scope name, which is content and stays
-  // untranslated. Every other shelf resolves from its type: the persisted `label` predates
+  // A Smart Scope or collection shelf is titled with the name its owner gave it, which is content and
+  // stays untranslated. Every other shelf resolves from its type: the persisted `label` predates
   // localization and holds a fixed English string that would survive a language change.
   function shelfTitle(scroller: ScrollerConfig): string {
-    if (scroller.type !== 'smart-scope') return shelfTypeName(scroller.type)
-    const smartScopeName = scroller.smartScopeId ? scroller.label.trim() : ''
-    return smartScopeName || shelfTypeName('smart-scope')
+    if (!isListShelfType(scroller.type)) return shelfTypeName(scroller.type)
+    const listName = shelfListId(scroller) ? scroller.label.trim() : ''
+    return listName || shelfTypeName(scroller.type)
   }
 
   function itemName(item: BoardItem): string {

@@ -11,7 +11,7 @@ type DashboardScrollerState = {
   refresh: () => Promise<void>
 }
 
-type UseDashboardScrollerMock = (type: ScrollerType, limit?: number, smartScopeId?: number) => DashboardScrollerState
+type UseDashboardScrollerMock = (type: ScrollerType, limit?: number, listId?: number) => DashboardScrollerState
 
 // `sm` is true at or above the Tailwind sm breakpoint, so a false value is the
 // compact viewport where the row count gets capped. A real ref keeps the mock
@@ -98,6 +98,7 @@ vi.mock('../composables/useDashboardScroller', () => ({
 
 import DashboardScroller from './DashboardScroller.vue'
 import { useDashboardScroller } from '../composables/useDashboardScroller'
+import { shelfCover } from '../lib/shelf-tiles'
 
 const mockUseDashboardScroller = vi.mocked(useDashboardScroller)
 
@@ -137,7 +138,7 @@ function makeBook(id: number, format: string, coverAspectRatio: BookCard['coverA
 
 function mountScroller({
   type,
-  smartScopeId,
+  listId,
   stacks = new Map(),
   books = [],
   loading = false,
@@ -147,7 +148,7 @@ function mountScroller({
   refresh = vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }: {
   type: ScrollerType
-  smartScopeId?: number
+  listId?: number
   stacks?: ReadonlyMap<number, DashboardIssueStack>
   books?: BookCard[]
   loading?: boolean
@@ -170,7 +171,7 @@ function mountScroller({
       title: 'Shelf',
       ...(rows === undefined ? {} : { rows }),
       ...(limit === undefined ? {} : { limit }),
-      ...(smartScopeId === undefined ? {} : { smartScopeId }),
+      ...(listId === undefined ? {} : { listId }),
     },
     global: { stubs: { RouterLink: RouterLinkStub } },
   })
@@ -201,6 +202,7 @@ describe('DashboardScroller', () => {
     ['up-next-in-series', 'No next-in-series picks yet. Finish a volume to surface the next one.'],
     ['recently-added', 'No books in your library yet.'],
     ['smart-scope', 'No books match this smartScope.'],
+    ['collection', 'This collection has no books to show.'],
     ['random', 'No books found.'],
   ] as const)('keeps existing empty-state copy for %s', (type, copy) => {
     expect(mountScroller({ type }).text()).toContain(copy)
@@ -245,6 +247,17 @@ describe('DashboardScroller', () => {
     const card = wrapper.get('.book-card')
     expect(card.attributes('data-media-kind')).toBe('audiobook')
     expect(card.attributes('data-aspect')).toBe('1/1')
+  })
+
+  it('keeps each cover in its own frame and gives a square cover the wider tile', () => {
+    const wrapper = mountScroller({ type: 'random', books: [makeBook(1, 'epub', '2/3'), makeBook(2, 'm4b', '1/1')] })
+
+    const cards = wrapper.findAll('.book-card')
+    expect(cards.map((card) => card.attributes('data-aspect'))).toEqual(['2/3', '1/1'])
+    expect(cards.map((card) => card.element.parentElement!.className)).toEqual([
+      expect.stringContaining(shelfCover('portrait').tile),
+      expect.stringContaining(shelfCover('square').tile),
+    ])
   })
 
   it('keeps a mixed ebook and audiobook portrait outside the listening shelf', () => {
@@ -399,10 +412,13 @@ describe('DashboardScroller', () => {
       expect(bandTitles(wrapper)).toHaveLength(2)
     })
 
-    it('leads to the smart scope itself for a smart scope shelf', () => {
-      const wrapper = mountScroller({ type: 'smart-scope', smartScopeId: 4, books })
+    it.each([
+      ['smart-scope', 'smartScope'],
+      ['collection', 'collection'],
+    ] as const)('leads from a %s shelf to the page of its list', (type, name) => {
+      const wrapper = mountScroller({ type, listId: 4, books })
 
-      expect(wrapper.getComponent(RouterLinkStub).props('to')).toEqual({ name: 'smartScope', params: { id: 4 } })
+      expect(wrapper.getComponent(RouterLinkStub).props('to')).toEqual({ name, params: { id: 4 } })
     })
   })
 })

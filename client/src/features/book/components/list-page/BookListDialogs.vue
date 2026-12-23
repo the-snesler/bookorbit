@@ -41,6 +41,7 @@ function handleRemoveFromCollection() {
 
   <SelectionActionBar
     allow-generation
+    allow-sort-title-reset
     @open-generation="generation.open"
     :read-only-selection="page.readOnlySelection"
     :metadata-editable="page.canEditSelectionMetadata"
@@ -62,6 +63,7 @@ function handleRemoveFromCollection() {
     @edit-individually="page.handleEditIndividually"
     @refresh-metadata="page.handleBulkRefreshMetadata"
     @re-extract-cover="page.handleBulkReExtractCover"
+    @reset-sort-titles="page.handleBulkResetSortTitles"
     @embed-audio-cover="page.handleBulkEmbedAudioCover"
     @set-status="page.handleBulkSetStatus"
     @set-rating="page.handleBulkSetRating"
@@ -84,6 +86,8 @@ function handleRemoveFromCollection() {
     :selected-book-ids="[...page.selectedIds]"
     :selected-count="page.selectedCount"
     :total-count="page.bookTotal"
+    :all-matching-query="page.metadataExportQuery"
+    :listing="page.listing"
     :sort="page.tableSort"
     :visible-columns="page.visibleExportColumns"
     default-scope="selected"

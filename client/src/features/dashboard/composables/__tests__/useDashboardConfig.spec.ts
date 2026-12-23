@@ -28,6 +28,27 @@ describe('useDashboardConfig', () => {
     mocks.api.mockResolvedValue(new Response(null, { status: 200 }))
   })
 
+  it.each([false, true])('keeps a removed Discovery shelf alongside eight library shelves after reload (sync %s)', async (sync) => {
+    signedIn()
+    const { useDashboardConfig, dashboardShelves } = await import('../useDashboardConfig')
+    const config = useDashboardConfig()
+    const library = Array.from({ length: config.MAX_SCROLLERS }, (_, index) => ({
+      ...config.scrollers.value[0]!,
+      id: String(index + 1),
+      order: index + 1,
+      type: 'smart-scope' as const,
+      smartScopeId: index + 1,
+    }))
+    const defaults = dashboardShelves(library, true)
+    expect(defaults.at(-1)).toMatchObject({ type: 'discovery', enabled: true })
+    const removed = { ...defaults.at(-1)!, enabled: false }
+    await config.saveShelfSettings([...library, removed, removed], 'wide', sync)
+    vi.resetModules()
+    const fresh = (await import('../useDashboardConfig')).useDashboardConfig()
+    expect(dashboardShelves(fresh.scrollers.value, true)).toEqual([...library, removed])
+    expect(dashboardShelves(fresh.scrollers.value, false)).toEqual(library)
+  })
+
   it('keeps shelves browser-local by default without a settings request', async () => {
     signedIn()
     const { useDashboardConfig, SHELF_LAYOUT } = await import('../useDashboardConfig')
@@ -186,6 +207,23 @@ describe('useDashboardConfig', () => {
     expect(shelfLayout.value).toBe('wide')
   })
 
+  it('keeps the collection of a collection shelf, and no list id on a shelf that shows none', async () => {
+    const stored = { enabled: true, order: 1, limit: 20, rows: 1 }
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify([
+        { ...stored, id: '1', type: 'collection', label: 'Summer 2026', collectionId: '6', smartScopeId: 9 },
+        { ...stored, id: '2', type: 'random', label: 'Random', collectionId: 6 },
+      ]),
+    )
+    const { useDashboardConfig } = await import('../useDashboardConfig')
+
+    expect(useDashboardConfig().scrollers.value).toEqual([
+      { ...stored, id: '1', type: 'collection', label: 'Summer 2026', collectionId: 6 },
+      { ...stored, id: '2', type: 'random', label: 'Random', order: 2 },
+    ])
+  })
+
   it('keeps shelves one to a row for a reader who arranged them before two to a row was the default', async () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([{ id: '1', type: 'random', enabled: true }]))
     const { useDashboardConfig } = await import('../useDashboardConfig')
@@ -250,26 +288,33 @@ describe('useDashboardConfig', () => {
     expect(body.settings.dashboardShelfConfig.scrollers.map((scroller: ScrollerConfig) => scroller.type)).toEqual(['random'])
   })
 
-  it('prunes shelves that reference deleted smart scopes', async () => {
+  it('drops the shelves of deleted Smart Scopes, renames those of renamed ones, and leaves collections alone', async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify([
         { id: '1', type: 'recently-added', label: 'Recently Added', enabled: true, order: 1, limit: 20 },
         { id: '2', type: 'smart-scope', label: 'Unread', enabled: true, order: 2, limit: 20, smartScopeId: 41 },
         { id: '3', type: 'smart-scope', label: 'Favorites', enabled: true, order: 3, limit: 20, smartScopeId: 42 },
+        { id: '4', type: 'collection', label: 'Summer', enabled: true, order: 4, limit: 20, collectionId: 41 },
+        { id: '5', type: 'collection', label: 'Winter', enabled: true, order: 5, limit: 20, collectionId: 43 },
       ]),
     )
 
     const { useDashboardConfig } = await import('../useDashboardConfig')
-    const { scrollers, pruneDeletedSmartScopeScrollers } = useDashboardConfig()
+    const { scrollers, reconcileListShelves } = useDashboardConfig()
 
-    pruneDeletedSmartScopeScrollers([42])
+    reconcileListShelves('smart-scope', [{ id: 42, name: ' Best of all ' }])
 
     expect(scrollers.value).toEqual([
       { id: '1', type: 'recently-added', label: 'Recently Added', enabled: true, order: 1, limit: 20, rows: 1 },
-      { id: '3', type: 'smart-scope', label: 'Favorites', enabled: true, order: 2, limit: 20, rows: 1, smartScopeId: 42 },
+      { id: '3', type: 'smart-scope', label: 'Best of all', enabled: true, order: 2, limit: 20, rows: 1, smartScopeId: 42 },
+      { id: '4', type: 'collection', label: 'Summer', enabled: true, order: 3, limit: 20, rows: 1, collectionId: 41 },
+      { id: '5', type: 'collection', label: 'Winter', enabled: true, order: 4, limit: 20, rows: 1, collectionId: 43 },
     ])
 
+    reconcileListShelves('collection', [{ id: 43, name: 'Winter' }])
+
+    expect(scrollers.value.map((shelf) => shelf.label)).toEqual(['Recently Added', 'Best of all', 'Winter'])
     expect(storedConfig()).toEqual({ scrollers: scrollers.value, shelfLayout: 'wide' })
   })
 
@@ -505,7 +550,7 @@ describe('useDashboardConfig', () => {
     expect(scrollers.value[0]?.rows).toBe(2)
   })
 
-  it('does not rewrite storage when smart scope prune keeps the same scrollers', async () => {
+  it('does not rewrite storage when the lists are the ones the shelves know', async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify([
@@ -515,10 +560,11 @@ describe('useDashboardConfig', () => {
     )
 
     const { useDashboardConfig } = await import('../useDashboardConfig')
-    const { scrollers, pruneDeletedSmartScopeScrollers } = useDashboardConfig()
+    const { scrollers, reconcileListShelves } = useDashboardConfig()
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
 
-    pruneDeletedSmartScopeScrollers([42])
+    reconcileListShelves('smart-scope', [{ id: 42, name: 'Unread ' }])
+    reconcileListShelves('collection', [])
 
     expect(scrollers.value).toEqual([
       { id: '1', type: 'recently-added', label: 'Recently Added', enabled: true, order: 1, limit: 20, rows: 1 },

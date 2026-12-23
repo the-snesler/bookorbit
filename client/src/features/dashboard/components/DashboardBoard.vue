@@ -3,9 +3,11 @@ import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Compon
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useElementSize } from '@vueuse/core'
-import { WIDGET_TYPE } from '@bookorbit/types'
+import { SCROLLER_TYPE, WIDGET_TYPE } from '@bookorbit/types'
 
+import DiscoveryShelf from '@/features/discover/components/DiscoveryShelf.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+import { useCollections } from '@/features/collection/composables/useCollections'
 import { useSmartScopes } from '@/features/smart-scope/composables/useSmartScopes'
 import { useBlockDrag } from '../composables/useBlockDrag'
 import { useDashboardDraft } from '../composables/useDashboardDraft'
@@ -14,9 +16,10 @@ import { useDashboardLayout } from '../composables/useDashboardLayout'
 import { useDashboardWidgets } from '../composables/useDashboardWidgets'
 import { provideWidgetMemory } from '../composables/useWidgetData'
 import { endOfRow, layOutBoard, rowsOf, stepOrder, type BoardItem, type DashboardCardType } from '../lib/board-order'
+import { shelfListId } from '../lib/list-shelf'
 import type { DashboardWidgetType } from '../lib/widget-lineup'
 import { SWIPE_PEEK, WIDGET_GAP, widgetGrid } from '../lib/widget-rows'
-import ArrangeDock, { type SpareBlock } from './arrange/ArrangeDock.vue'
+import ArrangeDock, { type SpareBlock, type SpareLists } from './arrange/ArrangeDock.vue'
 import ArrangeList from './arrange/ArrangeList.vue'
 import ArrangeOptions from './arrange/ArrangeOptions.vue'
 import BlockGrip from './arrange/BlockGrip.vue'
@@ -58,7 +61,7 @@ const SIDEBAR_FROM = 768
 /** Blocks fade in as the page opens, and never again: one that is moved would fade each time. */
 const ARRIVAL_MS = 1_000
 
-const props = defineProps<{ skipArrival?: boolean }>()
+const props = defineProps<{ skipArrival?: boolean; discoveryEnabled?: boolean }>()
 const arranging = defineModel<boolean>('arranging', { default: false })
 provideWidgetMemory()
 const emit = defineEmits<{ restart: [] }>()
@@ -67,6 +70,7 @@ const { t } = useI18n()
 const router = useRouter()
 const { closeGetStarted } = useDashboardWidgets()
 const { smartScopes } = useSmartScopes()
+const { collections } = useCollections()
 const { itemName, shelfTitle, widgetName } = useDashboardLabels()
 
 const stageEl = ref<HTMLElement | null>(null)
@@ -76,9 +80,14 @@ const { width: measuredWidth } = useElementSize(stageEl)
 const width = computed(() => measuredWidth.value || window.innerWidth - (window.innerWidth >= SIDEBAR_FROM ? SIDEBAR_WIDTH : 0))
 const grid = computed(() => widgetGrid(width.value))
 
-const layout = useDashboardLayout(grid, arranging)
+const discoveryEnabled = computed(() => props.discoveryEnabled === true)
+const layout = useDashboardLayout(grid, arranging, discoveryEnabled)
 const { hidden, incoming, stepsAhead, isKnown } = layout
-const draft = useDashboardDraft()
+const draft = useDashboardDraft(discoveryEnabled)
+
+watch(discoveryEnabled, () => {
+  if (arranging.value) draft.updateDiscovery(layout.arrangement())
+})
 
 const isList = computed(() => arranging.value && grid.value.swipes)
 /** In a list the page stays behind it, and its blocks must not be taken for the list's. */
@@ -91,6 +100,7 @@ const blocks = computed(() =>
   layOutBoard(shownItems.value, {
     grid: grid.value,
     shelvesPerRow: arranging.value ? layout.perRow(draft.options.value.shelfLayout) : layout.shelvesPerRow.value,
+    discoveryShape: layout.discoveryShape.value,
   }),
 )
 const rows = computed(() => (isList.value ? [] : rowsOf(blocks.value)))
@@ -122,7 +132,14 @@ const announcement = ref('')
 const leavingFor = shallowRef<RouteLocationNormalized | null>(null)
 let beforeDrag: BoardItem[] = []
 
-const spareSmartScopes = computed(() => smartScopes.value.filter((smartScope) => !draft.shownSmartScopes.value.has(smartScope.id)))
+const spareLists = computed<SpareLists[]>(() =>
+  [
+    { type: SCROLLER_TYPE.SMART_SCOPE, lists: smartScopes.value },
+    { type: SCROLLER_TYPE.COLLECTION, lists: collections.value },
+  ]
+    .map(({ type, lists }) => ({ type, lists: lists.filter((list) => !draft.showsList(type, list.id)) }))
+    .filter(({ lists }) => lists.length > 0),
+)
 
 const { dragging, press, slide } = useBlockDrag({
   root: stageEl,
@@ -169,7 +186,7 @@ function placeInView(kind: BoardItem['kind']): number {
 }
 
 function putOnPage(block: SpareBlock): string | null {
-  return block.kind === 'card' ? draft.addCard(block.type, placeInView('card')) : draft.addShelf(block.type, placeInView('shelf'), block.smartScope)
+  return block.kind === 'card' ? draft.addCard(block.type, placeInView('card')) : draft.addShelf(block.type, placeInView('shelf'), block.list)
 }
 
 function describePlace(key: string): string {
@@ -339,13 +356,15 @@ function handleLeave() {
             />
             <!-- Kept while arranging, so the shelf is still there afterwards; it asks for its books once, for the rows it has. -->
             <div v-show="!arranging" class="grid h-full min-w-0 grid-cols-[minmax(0,1fr)]">
+              <DiscoveryShelf v-if="block.item.shelf.type === 'discovery'" path="library" :rows="block.item.shelf.rows" />
               <DashboardScroller
+                v-else
                 :key="block.item.shelf.rows"
                 :type="block.item.shelf.type"
                 :title="shelfTitle(block.item.shelf)"
                 :limit="block.item.shelf.limit"
                 :rows="block.item.shelf.rows"
-                :smart-scope-id="block.item.shelf.smartScopeId"
+                :list-id="shelfListId(block.item.shelf)"
               />
             </div>
           </div>
@@ -364,7 +383,7 @@ function handleLeave() {
         class="mt-4.5 outline-none"
         :cards="draft.spareCards.value"
         :shelves="draft.spareShelfTypes.value"
-        :smart-scopes="spareSmartScopes"
+        :lists="spareLists"
         :is-full="draft.isFull.value"
         :saving="isSaving"
         :failed="hasFailed"

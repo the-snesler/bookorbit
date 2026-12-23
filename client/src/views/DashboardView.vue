@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { useDiscoveryAccess } from '@/features/discover/composables/useDiscovery'
+import { usePublicDemo } from '@/composables/usePublicDemo'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Loader2, RefreshCw, Settings2, Sparkles } from '@lucide/vue'
+import { SCROLLER_TYPE } from '@bookorbit/types'
 
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { useCollections } from '@/features/collection/composables/useCollections'
 import { getDashboardGreetingLabel } from '@/features/dashboard/lib/greeting'
 import { usePermissions } from '@/features/auth/composables/usePermissions'
 import { useLibraries } from '@/features/library/composables/useLibraries'
@@ -15,13 +19,16 @@ import { useOnboardingTour } from '@/features/onboarding/composables/useOnboardi
 import { useSmartScopes } from '@/features/smart-scope/composables/useSmartScopes'
 
 const props = defineProps<{ returningFromPdf?: boolean }>()
+const { publicDemo } = usePublicDemo()
 const { t } = useI18n()
+const discoveryEnabled = useDiscoveryAccess('dashboard')
 const { hasPermission } = usePermissions()
 const { user } = useAuth()
 const { libraries, loading: librariesLoading, loaded: librariesLoaded, error: librariesError, fetchLibraries } = useLibraries()
-const { scrollers, pruneDeletedSmartScopeScrollers } = useDashboardConfig()
+const { scrollers, reconcileListShelves } = useDashboardConfig()
 const { maybeStartTour } = useOnboardingTour()
 const { smartScopes, loaded: smartScopesLoaded, fetchSmartScopes } = useSmartScopes()
+const { collections, loaded: collectionsLoaded, fetchCollections } = useCollections()
 
 const arranging = ref(false)
 const customizeButton = useTemplateRef<HTMLButtonElement>('customizeButton')
@@ -46,8 +53,15 @@ const greetingName = computed(() => {
 watch(
   [smartScopesLoaded, smartScopes, scrollers],
   ([isLoaded, allSmartScopes]) => {
-    if (!isLoaded) return
-    pruneDeletedSmartScopeScrollers(allSmartScopes.map((smartScope) => smartScope.id))
+    if (isLoaded) reconcileListShelves(SCROLLER_TYPE.SMART_SCOPE, allSmartScopes)
+  },
+  { immediate: true },
+)
+
+watch(
+  [collectionsLoaded, collections, scrollers],
+  ([isLoaded, allCollections]) => {
+    if (isLoaded) reconcileListShelves(SCROLLER_TYPE.COLLECTION, allCollections)
   },
   { immediate: true },
 )
@@ -75,6 +89,7 @@ function handleRestart() {
 onMounted(() => {
   void fetchLibraries()
   void fetchSmartScopes()
+  void fetchCollections()
   greetingTimer = window.setInterval(() => {
     now.value = new Date()
   }, 60_000)
@@ -93,6 +108,7 @@ onUnmounted(() => {
 <template>
   <div>
     <main class="relative flex-none">
+      <p v-if="publicDemo" class="px-4 py-2 text-sm text-muted-foreground" role="status">{{ t('auth.magicLink.demoNotice') }}</p>
       <!-- Scrollers / Welcome -->
       <div class="space-y-3.5 pb-8 pt-2 sm:space-y-4.5 sm:pr-2">
         <PageTitleRow
@@ -145,6 +161,7 @@ onUnmounted(() => {
         <DashboardWelcome v-else-if="libraryState === 'empty'" :can-create="hasPermission('manage_libraries')" />
         <DashboardBoard
           v-else
+          :discovery-enabled="discoveryEnabled"
           :skip-arrival="props.returningFromPdf"
           :key="dashboardRevision"
           v-model:arranging="arranging"

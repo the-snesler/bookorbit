@@ -1,7 +1,7 @@
-ARG NODE_IMAGE=node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392
+ARG NODE_IMAGE=node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f
 
 FROM ${NODE_IMAGE} AS base
-RUN npm install -g pnpm@12.29.0
+RUN npm install -g pnpm@12.30.1
 
 # Stage 1: Build client
 FROM base AS client-builder
@@ -40,12 +40,24 @@ RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
 
 COPY packages/ ./packages/
 COPY server/ ./server/
+# A published image attests strictly whatever NODE_ENV says. `test -f` fails the build if the file moves.
+RUN test -f server/src/modules/app-attest/release-build.ts && \
+    printf 'export const RELEASE_BUILD: boolean = true;\n' > server/src/modules/app-attest/release-build.ts
 RUN pnpm --config.verify-deps-before-run=false --filter server run build
 
-# pnpm deploy prunes to prod deps; dist/ is gitignored so copy it in after.
+# pnpm deploy prunes dependencies but copies the whole package folder, including src/, test/ and
+# the already-built dist/. Drop them so dist/ is not nested into itself and the sources stay out
+# of the runtime image.
 RUN pnpm --config.allow-unused-patches=true --filter server deploy --prod --legacy /deploy
-RUN cp -r /app/server/dist /deploy/dist
-RUN mkdir -p /deploy/migrations && cp -r /app/server/src/db/migrations/. /deploy/migrations/
+RUN rm -rf /deploy/src /deploy/test /deploy/dist && cp -r /app/server/dist /deploy/dist
+# Fails the build if the server that ships would take development attestation or unsigned requests.
+RUN node -e "const p = require('/deploy/dist/modules/app-attest/app-attest.policy.js'); \
+    const ios = p.appAttestPolicy('development'); \
+    if (ios.allowDevelopment || ios.acceptUnsigned || p.androidKeyAttestPolicy('development').allowDevelopment) process.exit(1)"
+# The migrator only reads the SQL files and meta/_journal.json; the per-migration snapshots are
+# drizzle-kit generate inputs and make up most of this folder.
+RUN mkdir -p /deploy/migrations && cp -r /app/server/src/db/migrations/. /deploy/migrations/ && \
+    rm -f /deploy/migrations/meta/*_snapshot.json
 
 # Stage 3: Runtime image
 FROM ${NODE_IMAGE} AS runtime

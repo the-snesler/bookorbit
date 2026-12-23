@@ -1,10 +1,11 @@
-import { computed, ref } from 'vue'
-import { SCROLLER_TYPE, SCROLLER_TYPES, WIDGET_TYPE, type DashboardShelfLayout, type ScrollerConfig, type ScrollerType } from '@bookorbit/types'
+import { computed, ref, type Ref } from 'vue'
+import { SCROLLER_TYPES, WIDGET_TYPE, type DashboardShelfLayout, type ScrollerConfig, type DashboardShelfType } from '@bookorbit/types'
 
 import { usePermissions } from '@/features/auth/composables/usePermissions'
 import { cardItem, orderBoard, shelfItem, splitOrder, type BoardItem } from '../lib/board-order'
 import { DASHBOARD_WIDGET_TYPES, DEFAULT_WIDGETS, type DashboardWidgetType } from '../lib/widget-lineup'
-import { DEFAULT_SCROLLERS, DEFAULT_SHELF_LAYOUT, SCROLLER_LABELS, useDashboardConfig } from './useDashboardConfig'
+import { isListShelfType, listIdField, shelfListId, type ListShelfType, type ShelfList } from '../lib/list-shelf'
+import { dashboardShelves, DEFAULT_SCROLLERS, DEFAULT_SHELF_LAYOUT, SCROLLER_LABELS, useDashboardConfig } from './useDashboardConfig'
 import { useDashboardWidgets } from './useDashboardWidgets'
 
 export interface DashboardOptions {
@@ -16,7 +17,7 @@ export interface DashboardOptions {
 const DEFAULT_COLUMNS = 3
 
 /** The page while it is being arranged. Nothing is kept until it is saved. */
-export function useDashboardDraft() {
+export function useDashboardDraft(discoveryEnabled: Ref<boolean> = ref(false)) {
   const { widgets, libraryIds, saveWidgets, resetWidgets, saveLibraryScope } = useDashboardWidgets()
   const { scrollers, shelfLayout, shelvesChosen, syncAcrossSessions, saveShelfSettings, MAX_SCROLLERS } = useDashboardConfig()
   const { hasPermission } = usePermissions()
@@ -40,6 +41,15 @@ export function useDashboardDraft() {
     isReset.value = false
   }
 
+  // The access check can finish after the reader has started arranging the page.
+  function updateDiscovery(arrangement: BoardItem[]) {
+    const isDiscovery = (item: BoardItem) => item.kind === 'shelf' && item.shelf.type === 'discovery'
+    const next = items.value.filter((item) => !isDiscovery(item))
+    const index = arrangement.findIndex(isDiscovery)
+    if (index >= 0) next.splice(index, 0, arrangement[index]!)
+    items.value = next
+  }
+
   /** Puts back an order the page had before. */
   function restore(previous: BoardItem[]) {
     items.value = previous
@@ -51,7 +61,7 @@ export function useDashboardDraft() {
     isReset.value = false
   }
 
-  const shelfCount = computed(() => items.value.filter((item) => item.kind === 'shelf').length)
+  const shelfCount = computed(() => items.value.filter((item) => item.kind === 'shelf' && item.shelf.type !== 'discovery').length)
   const isFull = computed(() => shelfCount.value >= MAX_SCROLLERS)
 
   const spareCards = computed<DashboardWidgetType[]>(() =>
@@ -60,14 +70,15 @@ export function useDashboardDraft() {
         !items.value.some((item) => item.key === cardItem(type).key) && (type !== WIDGET_TYPE.ON_ITS_WAY || hasPermission('book_request_access')),
     ),
   )
-  const spareShelfTypes = computed<ScrollerType[]>(() =>
-    SCROLLER_TYPES.filter(
-      (type) => type !== SCROLLER_TYPE.SMART_SCOPE && !items.value.some((item) => item.kind === 'shelf' && item.shelf.type === type),
+  const spareShelfTypes = computed<DashboardShelfType[]>(() =>
+    [...SCROLLER_TYPES, ...(discoveryEnabled.value ? ['discovery' as const] : [])].filter(
+      (type) => !isListShelfType(type) && !items.value.some((item) => item.kind === 'shelf' && item.shelf.type === type),
     ),
   )
-  const shownSmartScopes = computed<ReadonlySet<number>>(
-    () => new Set(items.value.flatMap((item) => (item.kind === 'shelf' && item.shelf.smartScopeId ? [item.shelf.smartScopeId] : []))),
-  )
+
+  function showsList(type: ListShelfType, listId: number): boolean {
+    return items.value.some((item) => item.kind === 'shelf' && item.shelf.type === type && shelfListId(item.shelf) === listId)
+  }
 
   function insert(item: BoardItem, at: number): string {
     const next = [...items.value]
@@ -80,22 +91,22 @@ export function useDashboardDraft() {
     return insert(cardItem(type), at)
   }
 
-  function addShelf(type: ScrollerType, at: number, smartScope?: { id: number; name: string }): string | null {
-    if (isFull.value) return null
-    const spare = smartScope ? undefined : spareShelves.value.find((shelf) => shelf.type === type)
+  function addShelf(type: DashboardShelfType, at: number, list?: ShelfList): string | null {
+    if (type === 'discovery' ? !spareShelfTypes.value.includes(type) : isFull.value) return null
+    const spare = list ? undefined : spareShelves.value.find((shelf) => shelf.type === type)
     spareShelves.value = spareShelves.value.filter((shelf) => shelf !== spare)
     const known = [...scrollers.value, ...spareShelves.value, ...items.value.flatMap((item) => (item.kind === 'shelf' ? [item.shelf] : []))]
     const id = String(Math.max(0, ...known.map((shelf) => Number(shelf.id) || 0)) + 1)
     const fresh: ScrollerConfig = { id, type, label: SCROLLER_LABELS[type], enabled: true, order: 0, limit: 20, rows: 1 }
     return insert(
-      shelfItem(spare ? { ...spare, enabled: true } : { ...fresh, ...(smartScope ? { label: smartScope.name, smartScopeId: smartScope.id } : {}) }),
+      shelfItem(spare ? { ...spare, enabled: true } : { ...fresh, ...(list ? { label: list.name, ...listIdField(type, list.id) } : {}) }),
       at,
     )
   }
 
   function remove(key: string) {
     const gone = items.value.find((item) => item.key === key)
-    if (gone?.kind === 'shelf' && gone.shelf.type !== SCROLLER_TYPE.SMART_SCOPE) {
+    if (gone?.kind === 'shelf' && !isListShelfType(gone.shelf.type)) {
       const { after: _place, ...shelf } = gone.shelf
       spareShelves.value = [...spareShelves.value, { ...shelf, enabled: false }]
     }
@@ -116,7 +127,7 @@ export function useDashboardDraft() {
     options.value = { ...options.value, shelfLayout: DEFAULT_SHELF_LAYOUT }
     items.value = orderBoard(
       DEFAULT_WIDGETS.filter((widget) => widget.enabled).map((widget) => widget.type),
-      DEFAULT_SCROLLERS.filter((shelf) => shelf.enabled),
+      dashboardShelves(DEFAULT_SCROLLERS, discoveryEnabled.value).filter((shelf) => shelf.enabled),
       { columns: DEFAULT_COLUMNS, shelvesPerRow: perRow(DEFAULT_SHELF_LAYOUT) },
     )
     spareShelves.value = DEFAULT_SCROLLERS.filter((shelf) => !shelf.enabled).map((shelf) => ({ ...shelf }))
@@ -144,7 +155,11 @@ export function useDashboardDraft() {
         [...on, ...off].map((widget, index) => ({ ...widget, order: index + 1 })),
         libraries,
       )
-      await saveShelfSettings([...shelves, ...spareShelves.value], layout, syncShelves)
+      const next = [...shelves, ...spareShelves.value]
+      // Editing while Discovery is unavailable should preserve its saved position.
+      const previous = scrollers.value.find((shelf) => shelf.type === 'discovery')
+      if (previous && !next.some((shelf) => shelf.type === 'discovery')) next.splice(previous.order - 1, 0, previous)
+      await saveShelfSettings(next, layout, syncShelves)
       return
     }
     if (librariesChanged.value) await saveLibraryScope(libraries)
@@ -161,8 +176,9 @@ export function useDashboardDraft() {
     librariesChanged,
     spareCards,
     spareShelfTypes,
-    shownSmartScopes,
+    showsList,
     begin,
+    updateDiscovery,
     restore,
     addCard,
     addShelf,

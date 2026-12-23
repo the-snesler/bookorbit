@@ -26,6 +26,19 @@ export function isBookRequestMediaKind(value: string): value is BookRequestMedia
   return (BOOK_REQUEST_MEDIA_KINDS as readonly string[]).includes(value);
 }
 
+/**
+ * Whether a library lets in any format of a medium, judged by its own format list, where an empty
+ * list lets in everything. A book in a library limited to other formats cannot take that medium as
+ * a second format: the Library Dock would refuse the files when they arrive, and the request would
+ * stop at review instead of landing anywhere.
+ */
+export function libraryTakesMedium(allowedFormats: readonly string[], mediaKind: string): boolean {
+  const allowed = allowedFormats.map((format) => format.trim().toLowerCase()).filter(Boolean);
+  if (allowed.length === 0) return true;
+  if (!isBookRequestMediaKind(mediaKind)) return false;
+  return BOOK_REQUEST_FORMATS_BY_MEDIA_KIND[mediaKind].some((format) => allowed.includes(format));
+}
+
 /** Bounds exact indexer passes before the title-and-author fallback. */
 export const MAX_BOOK_REQUEST_SEARCH_ISBNS = 8;
 
@@ -261,6 +274,10 @@ export const BOOK_REQUEST_HANDBACK_CODES = [
   "MEDIUM_UNCOVERED",
   /** A release profile is active for this medium and nothing the search returned fell in a tier. */
   "PROFILE_EXCLUDED_ALL",
+  /** Releases were good enough, but none of them names the narrator asked for. Carries `narrator`. */
+  "NARRATOR_NOT_FOUND",
+  /** Several recordings were good enough and nobody said which narrator to take. Carries `count`. */
+  "NARRATOR_UNDECIDED",
   /** Everything good enough has already been tried for this request. */
   "ALL_TRIED",
   /** Nothing cleared the operator's score floor. Carries `floor`. */
@@ -450,6 +467,8 @@ export interface BookRequestItem extends BookRequestWorkSnapshot {
   mediaKind: StoredBookRequestMediaKind;
   status: BookRequestStatus;
   preferredFormats: string[];
+  /** Who should read an audiobook, when the requester said. Always null on an ebook. */
+  narrator: string | null;
   note: string | null;
   targetLibraryId: number | null;
   targetLibraryName: string | null;
@@ -528,6 +547,8 @@ export interface CreateBookRequestPayload extends Partial<BookRequestWorkSnapsho
   targetLibraryId?: number | null;
   targetFolderId?: number | null;
   preferredFormats?: string[];
+  /** Who should read it. Only kept on an audiobook. Advertised by the `book-request-narrator` server feature. */
+  narrator?: string | null;
   note?: string | null;
   /**
    * Fulfil this one yourself instead of queueing it. Refused server-side without
@@ -556,6 +577,11 @@ export interface BookRequestPairHalfPayload {
   coverUrl?: string | null;
 }
 
+export interface BookRequestPairAudiobookPayload extends BookRequestPairHalfPayload {
+  /** Who should read it. Advertised by the `book-request-narrator` server feature. */
+  narrator?: string | null;
+}
+
 /**
  * An ebook and an audiobook of one work, asked for together. Each half is submitted under the same
  * rules a single request is, so either one may join a request that already exists or arrive
@@ -567,7 +593,7 @@ export interface CreateBookRequestPairPayload extends Partial<BookRequestWorkSna
   selfServe?: boolean;
   userId?: number;
   ebook?: BookRequestPairHalfPayload;
-  audiobook?: BookRequestPairHalfPayload;
+  audiobook?: BookRequestPairAudiobookPayload;
 }
 
 export interface BookRequestPairSubmitResult {

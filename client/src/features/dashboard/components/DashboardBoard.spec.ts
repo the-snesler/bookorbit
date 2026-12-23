@@ -8,6 +8,7 @@ import type { DashboardWidgetType } from '../lib/widget-lineup'
 const state = vi.hoisted(() => ({
   width: null as unknown as { value: number },
   user: null as unknown as { value: unknown },
+  collections: null as unknown as { value: { id: number; name: string }[] },
   mounted: [] as string[],
   mayRequest: true,
   fetchOnItsWay: vi.fn<() => Promise<unknown>>(),
@@ -33,6 +34,7 @@ vi.mock('@/features/auth/composables/usePermissions', () => ({
   usePermissions: () => ({ hasPermission: () => state.mayRequest, isDemoRestrictedAccount: ref(false) }),
 }))
 vi.mock('@/features/smart-scope/composables/useSmartScopes', () => ({ useSmartScopes: () => ({ smartScopes: ref([]) }) }))
+vi.mock('@/features/collection/composables/useCollections', () => ({ useCollections: () => ({ collections: state.collections }) }))
 vi.mock('../api/dashboard-widget.api', () => ({ fetchOnItsWay: state.fetchOnItsWay, fetchGetStarted: state.fetchGetStarted }))
 vi.mock('@/features/book-requests/composables/useBookRequestProgress', () => ({
   useBookRequestProgress: () => ({ onRequestsChanged: () => {}, progressByRequest: ref({}) }),
@@ -49,12 +51,13 @@ function card(name: string) {
     }),
   }
 }
+vi.mock('@/features/discover/components/DiscoveryShelf.vue', () => card('discovery'))
 vi.mock('./DashboardScroller.vue', () => ({
   default: defineComponent({
-    props: ['title', 'rows', 'type', 'limit', 'smartScopeId'],
+    props: ['title', 'rows', 'type', 'limit', 'listId'],
     setup(props) {
       state.mounted.push(`shelf ${props.title}`)
-      return () => h('section', { 'data-block': `shelf ${props.title}`, 'data-rows': props.rows })
+      return () => h('section', { 'data-block': `shelf ${props.title}`, 'data-rows': props.rows, 'data-list': props.listId })
     },
   }),
 }))
@@ -77,6 +80,7 @@ import { i18n } from '@/i18n'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import { useDashboardConfig } from '../composables/useDashboardConfig'
 import { DASHBOARD_WIDGET_TYPES } from '../lib/widget-lineup'
+import ArrangeDock from './arrange/ArrangeDock.vue'
 import DashboardBoard from './DashboardBoard.vue'
 
 enableAutoUnmount(afterEach)
@@ -139,6 +143,7 @@ describe('DashboardBoard', () => {
     HTMLElement.prototype.scrollIntoView = vi.fn<() => void>()
     state.width = ref(1152)
     state.user = ref(null)
+    state.collections = ref([])
     state.mayRequest = true
     chooseWidgets('currently-reading', 'reading-goal', 'time-to-read', 'reading-streak')
     useDashboardConfig().reset()
@@ -257,6 +262,46 @@ describe('DashboardBoard', () => {
   })
 
   describe('as it is arranged', () => {
+    it('adds discovery to an existing page and saves its position among the cards', async () => {
+      const wrapper = await show()
+      const previous = blocks(wrapper)
+      await wrapper.setProps({ discoveryEnabled: true })
+      expect(blocks(wrapper)).toEqual([...previous, 'discovery'])
+      await arrange(wrapper)
+      for (let move = 0; move < 3; move++) {
+        await wrapper.get('[data-block-key="shelf-discovery"] [data-grip]').trigger('keydown', { key: 'ArrowUp' })
+        await flushPromises()
+      }
+      const at = keys(wrapper).indexOf('shelf-discovery')
+      expect(at).toBeLessThan(4)
+      expect(at).toBeGreaterThan(0)
+      await press(wrapper, 'Done')
+      expect(blocks(wrapper).indexOf('discovery')).toBe(at)
+      expect(state.mounted.filter((name) => name === 'discovery')).toHaveLength(1)
+      const stored = JSON.parse(localStorage.getItem('bookorbit:dashboard:config')!)
+      expect(stored.scrollers[0]).toMatchObject({ type: 'discovery', enabled: true, after: at })
+      await wrapper.setProps({ discoveryEnabled: false })
+      await arrange(wrapper)
+      expect(keys(wrapper)).not.toContain('shelf-discovery')
+      expect(wrapper.text()).not.toContain('Beyond your library')
+    })
+
+    it('supports late access, movement, removal and adding back from the phone tray', async () => {
+      state.width.value = 360
+      const wrapper = await show()
+      await arrange(wrapper)
+      await wrapper.setProps({ discoveryEnabled: true })
+      await press(wrapper, 'Move Beyond your library up')
+      expect(keys(wrapper).at(-2)).toBe('shelf-discovery')
+      await press(wrapper, 'Remove Beyond your library')
+      await press(wrapper, 'Done')
+      expect(blocks(wrapper)).not.toContain('discovery')
+      await arrange(wrapper)
+      await press(wrapper, 'Add Beyond your library')
+      await press(wrapper, 'Done')
+      expect(blocks(wrapper)).toContain('discovery')
+    })
+
     it('keeps the cards and shelves that are on it, without loading them again', async () => {
       const wrapper = await show()
       const loaded = state.mounted.length
@@ -298,6 +343,27 @@ describe('DashboardBoard', () => {
 
       await press(wrapper, 'Add Reading Goal')
       expect(keys(wrapper)).toContain('card-reading-goal')
+    })
+
+    it('offers the collections that have no shelf yet, and shows and saves the one that is picked', async () => {
+      state.collections.value = [
+        { id: 6, name: 'Summer 2026' },
+        { id: 8, name: 'Winter' },
+      ]
+      const wrapper = await show()
+      await arrange(wrapper)
+      const dock = wrapper.getComponent(ArrangeDock)
+      expect(dock.props('lists')).toMatchObject([{ type: 'collection', lists: [{ id: 6 }, { id: 8 }] }])
+
+      dock.vm.$emit('add', { kind: 'shelf', type: 'collection', list: { id: 6, name: 'Summer 2026' } })
+      await flushPromises()
+      expect(dock.props('lists')).toMatchObject([{ type: 'collection', lists: [{ id: 8 }] }])
+
+      await press(wrapper, 'Done')
+      expect(wrapper.get('[data-block="shelf Summer 2026"]').attributes('data-list')).toBe('6')
+      expect(useDashboardConfig().scrollers.value).toContainEqual(
+        expect.objectContaining({ type: 'collection', label: 'Summer 2026', collectionId: 6 }),
+      )
     })
 
     it('saves the page as it stands, and shows it that way', async () => {
